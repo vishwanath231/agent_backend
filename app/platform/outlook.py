@@ -208,10 +208,18 @@ def complete_connect(db: Session, *, state: str, code: str) -> MailConnection:
         raise ToolError("Microsoft did not return a refresh token (offline_access not granted)", code="MAIL_AUTH_FAILED",
                         status=409, extra={"retryable": False})
     me = _get_json_with_token(s, tok["access_token"], "/me?$select=mail,userPrincipalName,displayName")
-    email = (me.get("mail") or me.get("userPrincipalName") or "").strip().lower()
-    if s.outlook_email and email != s.outlook_email.strip().lower():
+    # A personal account can report its address as `mail` or only as `userPrincipalName`; either may be the one configured.
+    names = {(me.get(k) or "").strip().lower() for k in ("mail", "userPrincipalName")} - {""}
+    expected = s.outlook_email.strip().lower()
+    email = expected if expected in names else (me.get("mail") or me.get("userPrincipalName") or "").strip().lower()
+    if expected and expected not in names:
         conn.status = "error" if conn.refresh_token_enc else "disconnected"
-        audit.record(db, user.id, "mail.connection.refused", "mail_connection", PROVIDER, {"reason": "account mismatch"})
+        seen = ", ".join(sorted(names)) or "an account without an email address"
+        # Shown on the admin's Mail tab so the mismatch can be fixed: it names the administrator's own sign-in only.
+        conn.last_error = (f"Microsoft signed in {seen}, but OUTLOOK_EMAIL is {expected}. Sign in with that account, "
+                           "or set OUTLOOK_EMAIL to the signed-in address and restart the API.")
+        audit.record(db, user.id, "mail.connection.refused", "mail_connection", PROVIDER,
+                     {"reason": "account mismatch", "signed_in": seen})
         raise Forbidden("signed in with a different account than OUTLOOK_EMAIL; sign in with the configured account",
                         code="OAUTH_ACCOUNT_MISMATCH")
     reconnect_same = conn.account_email == email and conn.delta_link

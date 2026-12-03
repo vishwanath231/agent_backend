@@ -156,6 +156,22 @@ def test_another_account_is_refused(login, ms):
     with SessionLocal() as db:
         conn = db.get(MailConnection, "outlook")
         assert conn.status == "disconnected" and conn.refresh_token_enc is None
+        assert "someone.else@outlook.example" in conn.last_error and ACCOUNT in conn.last_error  # says which account
+
+
+def test_the_account_may_report_its_address_as_mail_or_principal_name(login, ms, monkeypatch):
+    monkeypatch.setattr(ms, "me_email", "alias@hotmail.example")  # userPrincipalName is another alias
+    orig = ms.__call__
+
+    def with_mail(req):
+        if req.url.path.endswith("/me"):
+            return httpx.Response(200, json={"mail": ACCOUNT, "userPrincipalName": "alias@hotmail.example"})
+        return orig(req)
+
+    monkeypatch.setattr(outlook, "transport", httpx.MockTransport(with_mail))
+    assert _connect(login("admin@company.example"), ms).endswith("outlook=connected")
+    with SessionLocal() as db:
+        assert db.get(MailConnection, "outlook").account_email == ACCOUNT
 
 
 def test_only_admins_connect_and_sales_cannot_read_status(login, ms):
