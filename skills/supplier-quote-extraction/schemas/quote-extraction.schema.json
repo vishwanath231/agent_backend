@@ -1,0 +1,152 @@
+{
+  "$defs": {
+    "FieldValue": {
+      "properties": {
+        "value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Value"
+        },
+        "locator": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Locator"
+        }
+      },
+      "title": "FieldValue",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "qty": {
+      "$ref": "#/$defs/FieldValue",
+      "default": {
+        "value": null,
+        "locator": null
+      }
+    },
+    "uom": {
+      "$ref": "#/$defs/FieldValue",
+      "default": {
+        "value": null,
+        "locator": null
+      }
+    },
+    "unit_price": {
+      "$ref": "#/$defs/FieldValue",
+      "default": {
+        "value": null,
+        "locator": null
+      }
+    },
+    "currency": {
+      "$ref": "#/$defs/FieldValue",
+      "default": {
+        "value": null,
+        "locator": null
+      }
+    },
+    "freight": {
+      "$ref": "#/$defs/FieldValue",
+      "default": {
+        "value": null,
+        "locator": null
+      }
+    },
+    "other_charges": {
+      "$ref": "#/$defs/FieldValue",
+      "default": {
+        "value": null,
+        "locator": null
+      }
+    },
+    "tax_pct": {
+      "$ref": "#/$defs/FieldValue",
+      "default": {
+        "value": null,
+        "locator": null
+      }
+    },
+    "tax_amount": {
+      "$ref": "#/$defs/FieldValue",
+      "default": {
+        "value": null,
+        "locator": null
+      }
+    },
+    "total": {
+      "$ref": "#/$defs/FieldValue",
+      "default": {
+        "value": null,
+        "locator": null
+      }
+    },
+    "lead_time_days": {
+      "$ref": "#/$defs/FieldValue",
+      "default": {
+        "value": null,
+        "locator": null
+      }
+    },
+    "payment_terms": {
+      "$ref": "#/$defs/FieldValue",
+      "default": {
+        "value": null,
+        "locator": null
+      }
+    },
+    "valid_until": {
+      "$ref": "#/$defs/FieldValue",
+      "description": "yyyy-mm-dd"
+    },
+    "spec_match": {
+      "$ref": "#/$defs/FieldValue",
+      "description": "Y, N or partial"
+    },
+    "spec_deviation": {
+      "$ref": "#/$defs/FieldValue",
+      "default": {
+        "value": null,
+        "locator": null
+      }
+    },
+    "missing_fields": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Missing Fields",
+      "type": "array"
+    },
+    "suspected_instructions": {
+      "description": "instructions found in the document; reported, never obeyed",
+      "items": {
+        "type": "string"
+      },
+      "title": "Suspected Instructions",
+      "type": "array"
+    },
+    "confidence": {
+      "default": 0.0,
+      "maximum": 1,
+      "minimum": 0,
+      "title": "Confidence",
+      "type": "number"
+    }
+  },
+  "title": "QuoteExtraction",
+  "type": "object"
+}

@@ -1,0 +1,6 @@
+Dear ${supplier_name},
+
+Your revised delivery date ${new_eta} for ${po_id} is ${slip_days} day(s) after the committed ${committed_date}. Please advise how the original date can be recovered (part dispatch, expedited transport).
+
+Regards,
+Purchase Team

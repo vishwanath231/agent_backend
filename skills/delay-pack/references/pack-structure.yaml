@@ -1,0 +1,6 @@
+# WF-04 delay pack structure (UAT-PR-07). Every section must be present in delay_records.affected.
+sections: [materials, orders, business_impact, alternatives]
+business_impact:
+  high: material arrives after need-by; production start at risk
+  medium: slip within need-by buffer; monitor
+alternatives: alternative sourcing needs AP-SUP-SELECT

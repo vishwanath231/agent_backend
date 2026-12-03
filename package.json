@@ -1,0 +1,14 @@
+{
+  "name": "agent-backend-tooling",
+  "private": true,
+  "description": "Git hooks only (Husky + lint-staged). The service itself is Python - see README.md.",
+  "scripts": {
+    "prepare": "husky",
+    "lint": "node tools/ruff.mjs check app tests scripts migrations",
+    "check": "node tools/pre-push.mjs"
+  },
+  "devDependencies": {
+    "husky": "^9.1.7",
+    "lint-staged": "^17.6.3"
+  }
+}

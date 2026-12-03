@@ -1,0 +1,6 @@
+Dear ${contact_first_name},
+
+Following up on our quotation ${quotation_id} sent on ${sent_on}. The offer is valid until ${valid_until}; please let us know if we should hold it for you or if anything needs to change.
+
+Regards,
+Sales Team

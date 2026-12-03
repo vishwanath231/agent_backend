@@ -1,0 +1,17 @@
+# SKL-SA-04 vocabulary used by app/agents/matching.py (description matching only).
+# rewrite: regular expressions applied to lower-case text before tokenising.
+rewrite:
+  - pattern: '\baa\s?(\d{4})\b'      # AA6063 / AA 6063 -> 6063
+    replace: '\1'
+  - pattern: '\bt-(\d)\b'            # T-6 -> t6
+    replace: 't\1'
+  - pattern: '(\d)mm\b'              # 120mm -> 120 mm
+    replace: '\1 mm'
+# synonyms: canonical word -> alternatives the customer may write.
+synonyms:
+  aluminium: [aluminum, alu, al]
+  housing: [casing, enclosure]
+  cover: [lid, cap]
+  bracket: [clamp]
+  anodised: [anodized, anodizing, anodising]
+  plated: [plating]

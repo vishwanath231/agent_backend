@@ -1,0 +1,13 @@
+# SKL-PR-07 style data checked by app/agents/procurement/service.recommendation_style_problems().
+banned_phrases:
+  - best
+  - guaranteed
+  - guarantee
+  - always
+  - never fails
+  - risk-free
+  - no risk
+  - perfect
+  - definitely
+# Constants the reason generator may cite that are policy, not table cells (tie threshold in points).
+allowed_constants: ["1.0"]

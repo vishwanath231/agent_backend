@@ -1,0 +1,104 @@
+# Testing status
+
+Only results that were actually executed are recorded here.
+
+## Database architecture (ADR-014), 03-Dec-2026, PostgreSQL only
+```
+local PostgreSQL 18.4 (Windows service, 127.0.0.1:5432, TimeZone=Asia/Calcutta) - current .env target
+  python -m app.migrate upgrade/current/check → 0009_fk_indexes (head); No new upgrade operations detected
+  scripts/seed_system.py, seed_demo.py (×2)   → 9, 178, then 0 rows
+  scripts/verify_database.py (as agents_app)   → 16/16 checks passed
+  pytest -q (manufacturing_agents_test)        → 132 passed
+  uvicorn on :8001 → /readyz ready, "database schema at 0009_fk_indexes", demo login OK, connections as agents_app
+compose PostgreSQL 16.16 (127.0.0.1:5433, UTC)
+  migrate/seed/verify as above → 16/16; pytest -q → 131 passed (before the timezone regression test was added)
+  pg_dump → restore into a scratch DB → verify_database 16/16 (scratch DB dropped)
+ruff check app tests scripts migrations → All checks passed
+python -m app.platform.skills check → 18 skill(s), 0 error(s)
+```
+First run on the local PG 18 server: 3 failures (audit chain "not intact"). Cause: the server's TimeZone is
+Asia/Calcutta, so timestamps came back as +05:30 and the recomputed hash input differed from the UTC string that was
+hashed when the row was written. Fixed in two places. Every connection now sets `timezone=UTC` (`app/db.py`), and
+`audit.verify_chain` normalises to UTC. Regression test: `test_db_schema.py::test_audit_chain_verifies_in_any_session_timezone`.
+After the fix: 132 passed. The SQLite harness no longer exists; the run logs below it are historical.
+
+New tests: `tests/database/` (51 tests): schema placement, drift, types, FK indexes, privileges as agents_app and
+agents_readonly, append-only triggers, constraints, snapshots/stale approvals, the migration cycle, idempotent seeds,
+Pydantic schemas and cost masking, and the timezone regression. `tests/test_units.py::test_audit_chain_detects_tamper` now
+asserts the trigger refuses the edit, then that a trigger-bypassing edit is still detected.
+
+## Earlier run: 03-Dec-2026, Windows 11, Python 3.14.6, `backend/.venv`
+```
+cd backend && python -X utf8 -m pytest tests -q
+57 passed
+python -m ruff check app tests   → All checks passed
+python -m app.platform.skills check → 18 skill(s), 0 error(s)
+python -m app.platform.skill_eval  → SKL-PR-02/03/08, SKL-SA-02/03/07 all 100 % [fixture], exit 0
+```
+Environment: temporary SQLite per session, `LLM_PROVIDER=fixture`, `MAIL_MODE=simulator`, workers off (tasks drained inline), frozen IST clock.
+
+| File | Tests | What it covers |
+|---|---|---|
+| `tests/test_units.py` | 16 | PR sizing; RM formula; cost and margin (411.90 / 21.99%); quote and GST totals; landed 294; scoring 93.81 / 63.73 / 80.00; no-history neutrality; credit terms; OTD 93.94%; bands B1/B2/B3 at 25,000 / 25,000.01 / 10,00,000 / 10,00,001; envelope never-invent rules; number grounding; INR grouping; Mon–Sat business days; audit-chain tamper detection |
+| `tests/test_xwf01_scenario.py` | 1 | The whole Chapter 13 XWF-01 flow through the API (see below) plus the WF-04 delay and duplicate-delay suppression |
+| `tests/test_skills.py` | 26 | Discovery and clean check; front-matter-only loading; invalid metadata (5); unsafe skills (EXEC tool, wider than agent allowlist, unknown tool, missing section, undeclared file, digits in template, duplicate id); schema contract; selection right/wrong agent, unknown, major-version refusal; prompt composition + progressive loading + includes + cap; structured-output contract; template missing value / path escape / agent mismatch; tool scope deny + trace; failed trace kept after rollback; lost-reason taxonomy = code; recommendation style; injection backstop; eval datasets; admin disable/enable (RBAC, reason, 409 for required, SKILL_DISABLED fails visibly, audit); sales e2e (SA-02…SA-08, JOB-02 follow-up, reply intent, lost analysis); procurement e2e (PR-02/03/04/06, JOB-03 reminder, injection conflict) |
+| `tests/test_failure_paths.py` | 14 | Missing quantity → needs_info → human fix (with If-Match 428/412); rejection (reason required) → revision → new hash → new approval → send once; hash binding (wrong hash 409, edited artifact 409); wrong-role approver 403; prompt injection has no effect; peer unavailable → gaps, no promised date, no shortage guessed; mail send failure → retries → notification → manual retry → exactly one send; duplicate inbound mail; duplicate events; emergency stop blocks send then resumes; auth/CSRF; RBAC row-level and cost masking; supplier totals mismatch → conflict; supplier no response → comparison of received quotes + no-response list |
+
+### Chapter 13 assertions (`test_chapter13_end_to_end`)
+ENQ-2026-000418, matched by GSTIN; 500 pcs; need-by 30-Dec; quote-by 09-Dec; target price 480 kept informational. Availability 300, shortage 200 → billet shortage 68 kg, need-by 18-Dec; earliest finish 24-Dec; cost 411.90, price 528.0000, margin 21.99%. QUO-2026-0142 totals 264,000.00 + 47,520.00 = 311,520.00; cost hidden from sales_exec; B2 sales_head; sales_exec cannot approve; sent in the same thread; follow-ups T+3/T+7. PR-2026-0087 for 100 kg. RFQ-2026-0121 to SUP-011/019; SUP-044 needs an exception reason; AP-RFQ-SEND. Quotes: PDF (SUP-011 279 → landed 294), email (SUP-044 landed 285), Excel (SUP-019 `Quote!B7`, landed 304, spec partial). CMP-2026-0061 scores 93.81 / 63.73 / 80.00 (SUP-044 not eligible), recommended SUP-011. Selection 409 DEMAND_PROVISIONAL until the opportunity is won with KMS/PO/7781 (SO-2026-0519). AP-SUP-SELECT → PO-2026-0412 grand total 34,692.00, B2 purchase_manager → sent (SIM-ERP ref, committed 17-Dec) → supplier confirmation ETA 17-Dec. One trace across AG-02, AG-03, AG-04, AG-05 and AG-08 with no stuck tasks; audit chain intact. Delay mail → DLY slip 5 days, high, sales notified; the same mail again creates no second delay.
+
+## Manual checks (03-Dec-2026)
+- Live server (`uvicorn`, 2 worker threads, scheduler on, development mode): an enquiry posted through the API was processed by background workers into a pending AG-02 approval within about 10 s; `/metrics` showed 12 completed tasks, 0 tool errors.
+- Browser (Playwright): login → mail simulator delivery → enquiry detail (peer results with Simulated badges, source email, workflow waiting on APR-2026-0301) → approval detail as sales_head (hash binding, ten sections) → approve → quotation status `sent` → purchase_exec RFQ detail (draft, suppliers, RFQ email). Issues found and fixed: peer-cell overflow, unlinked labels, section titles, rupee wrapping, contact name.
+- `alembic upgrade head` on a fresh DB and `python -m app.migrate` on a create_all DB (stamped 0001) succeeded; `alembic check` reported no drift.
+- Frontend: `tsc -b` and `vite build` succeed.
+
+## Claude providers, offline (03-Dec-2026)
+```
+pytest -q (SQLite)        → 74 passed, 7 skipped (PG-only)
+ruff check app tests      → All checks passed
+skill_eval (fixture)      → 6/6 skills 100 %
+LLM_PROVIDER=foundry without a key → start-up refused: "needs ANTHROPIC_FOUNDRY_API_KEY"
+```
+`tests/test_llm_providers.py` has 17 tests and uses the SDK's `AnthropicFoundry` client over a mock HTTP transport, with no network. It checks:
+- **Request:** URL `https://<resource>.services.ai.azure.com/anthropic/v1/messages`, the `x-api-key` header, the deployment name for each tier, the gateway guard plus SKL-PL-01 plus SKL-SA-03 in the system prompt, injection text sent only inside `<untrusted_email>`, a JSON-schema output format, and no tools.
+- **Accounting:** tokens, cost, the `agent_runs` row and the skill trace.
+- **Grounding:** an invented quantity is dropped.
+- **Errors:** 429, 529 and 500 are retryable; 401 and 400 are not.
+- **Refusal:** reported as LLM_REFUSED and still costed.
+- **Invalid output:** reported as SCHEMA_INVALID.
+- **Budget:** when the cap is reached, the request is blocked before any call is made.
+- **Credentials:** taken from Settings, not `os.environ`.
+- **Start-up checks:** 6 configuration cases.
+
+**Not tested:** a real call to Foundry or to the Claude API (no key in this environment). The PostgreSQL suite was not re-run for this change, which touches only the LLM gateway.
+
+## PostgreSQL runs (03-Dec-2026, PostgreSQL 16-alpine in a local Docker container on 127.0.0.1)
+```
+TEST_DATABASE_URL=postgresql+psycopg://...  pytest -q   → 64 passed (188 s)
+pytest -q (SQLite default)                              → 57 passed, 7 skipped (PG-only tests)
+ruff check app tests                                    → All checks passed
+alembic upgrade head + alembic check (fresh PG DB)      → head 0002, no drift; 62 decimal columns are unconstrained numeric
+alembic upgrade head + alembic check (fresh SQLite)     → no drift
+docker compose config (dummy env, parse only)           → OK
+```
+`tests/test_postgres.py` (7 tests, each with real threads and their own connections):
+- ID allocation stays unique and gap-free with 8 threads, including the first-use insert.
+- Each task is claimed by exactly one worker.
+- The job lease admits one runner out of 8 replicas and is released afterwards.
+- The audit chain stays intact with 8 concurrent writers.
+- Decimals read back at their written scale.
+- 4 concurrent retries of a failed execution key send exactly one message. This test was confirmed to fail with the row lock removed.
+- Two parallel tasks finishing together resume their workflow exactly once (5 rounds).
+
+Live server on PG (3 worker threads, scheduler on): an inbound enquiry became a quotation pending approval in about 3 s. A sales_head approval led to a simulator send about 1 s later. Results: one execution, 15 tasks completed, 6 skill executions ok, 0 errors in the log; `ensure_schema()` created and stamped 0002 on the empty database.
+
+## Manual checks for skills (03-Dec-2026)
+- Live `uvicorn` (scratch `DATA_DIR`, workers on): an inbound enquiry produced SA-03, SA-02, SA-04, SA-05 and PR-04 skill executions, all `ok`, no log errors.
+- Playwright: Platform → Skills page (registry, kind badges, required label, executions tab) rendered as operator.
+- Alembic: fresh `upgrade head` + `check` clean; copies of `backend/data/app.db` (unversioned) upgraded to 0002 with `ensure_schema()`, `check` clean.
+- `npm run build` (tsc + vite) passes with the Skills pages.
+- The Chapter 13 scenario test now asserts skill traces (SA-02/03/04/05, PR-02/03/04/05/07/08 ok; PR-07 invoked only TL-PR-11).
+
+## Not tested
+Skill evaluation against the Claude provider (accuracy figures above are fixture-only); Docker image build/run of the app container (only PostgreSQL ran in Docker); a sustained multi-worker load test on PostgreSQL; the Anthropic provider against the live API; SMTP sending; scheduler jobs on a timer; .eml upload; the frontend under automated tests; the items listed as untested in the RTM (B-06).

@@ -1,0 +1,35 @@
+{
+  "properties": {
+    "label": {
+      "enum": [
+        "quotation",
+        "revised_quotation",
+        "regret",
+        "query",
+        "po_confirmation",
+        "eta_update",
+        "invoice",
+        "other"
+      ],
+      "title": "Label",
+      "type": "string"
+    },
+    "confidence": {
+      "maximum": 1,
+      "minimum": 0,
+      "title": "Confidence",
+      "type": "number"
+    },
+    "reason": {
+      "title": "Reason",
+      "type": "string"
+    }
+  },
+  "required": [
+    "label",
+    "confidence",
+    "reason"
+  ],
+  "title": "SupplierClassification",
+  "type": "object"
+}

@@ -1,0 +1,34 @@
+{
+  "properties": {
+    "label": {
+      "enum": [
+        "enquiry",
+        "rfq",
+        "quote_reply",
+        "order_confirmation",
+        "complaint",
+        "other_business",
+        "noise"
+      ],
+      "title": "Label",
+      "type": "string"
+    },
+    "confidence": {
+      "maximum": 1,
+      "minimum": 0,
+      "title": "Confidence",
+      "type": "number"
+    },
+    "reason": {
+      "title": "Reason",
+      "type": "string"
+    }
+  },
+  "required": [
+    "label",
+    "confidence",
+    "reason"
+  ],
+  "title": "Classification",
+  "type": "object"
+}

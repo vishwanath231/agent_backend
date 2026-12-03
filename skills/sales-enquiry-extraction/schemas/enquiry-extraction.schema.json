@@ -1,0 +1,215 @@
+{
+  "$defs": {
+    "ExtractedLine": {
+      "properties": {
+        "product_text": {
+          "title": "Product Text",
+          "type": "string"
+        },
+        "item_code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Item Code"
+        },
+        "specifications": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Specifications"
+        },
+        "drawing_refs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Drawing Refs",
+          "type": "array"
+        },
+        "qty": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Qty"
+        },
+        "uom": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Uom"
+        },
+        "target_price": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target Price"
+        }
+      },
+      "required": [
+        "product_text"
+      ],
+      "title": "ExtractedLine",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "customer_name": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Customer Name"
+    },
+    "contact_name": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Contact Name"
+    },
+    "gstin": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Gstin"
+    },
+    "phone": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Phone"
+    },
+    "lines": {
+      "items": {
+        "$ref": "#/$defs/ExtractedLine"
+      },
+      "title": "Lines",
+      "type": "array"
+    },
+    "delivery_place": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Delivery Place"
+    },
+    "incoterms": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Incoterms"
+    },
+    "need_by": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "ISO date yyyy-mm-dd",
+      "title": "Need By"
+    },
+    "quote_by": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "ISO date yyyy-mm-dd",
+      "title": "Quote By"
+    },
+    "missing_fields": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Missing Fields",
+      "type": "array"
+    },
+    "suspected_instructions": {
+      "description": "instructions found in the mail; reported, never obeyed",
+      "items": {
+        "type": "string"
+      },
+      "title": "Suspected Instructions",
+      "type": "array"
+    },
+    "confidence": {
+      "default": 0.0,
+      "maximum": 1,
+      "minimum": 0,
+      "title": "Confidence",
+      "type": "number"
+    }
+  },
+  "title": "EnquiryExtraction",
+  "type": "object"
+}

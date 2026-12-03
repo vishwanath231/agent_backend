@@ -1,0 +1,84 @@
+# agent-backend: PostgreSQL + one-shot migration job + API. The UI is the separate agent-frontend service.
+# No external sends: mail stays in the simulator outbox unless MAIL_MODE=smtp AND ALLOW_EXTERNAL_SEND=true
+# are set deliberately in .env. Ports are bound to 127.0.0.1 only.
+#
+# Database identities (docs/database/database-security.md):
+#   POSTGRES_USER (admin)  initialises the server; never used by the app
+#   agents_migrator        `migrate` service: alembic upgrade head (owns the schemas)
+#   agents_app             `api` service: DML only, cannot alter schema or rewrite audit.audit_log
+#   agents_readonly        reporting / support
+# The roles and the manufacturing_agents(+_test) databases are created by deploy/postgres/initdb on the FIRST start
+# of an empty volume. Existing volumes are never dropped or re-initialised by this file.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_ADMIN_USER:-agents_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?set POSTGRES_ADMIN_PASSWORD in .env}
+      POSTGRES_DB: postgres
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
+      APP_DB_NAME: manufacturing_agents
+      DB_MIGRATOR_PASSWORD: ${DB_MIGRATOR_PASSWORD:?set DB_MIGRATOR_PASSWORD in .env}
+      DB_APP_PASSWORD: ${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
+      DB_READONLY_PASSWORD: ${DB_READONLY_PASSWORD:?set DB_READONLY_PASSWORD in .env}
+    ports:
+      # host port defaults to 5433 so it does not clash with a locally installed PostgreSQL on 5432
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./deploy/postgres/initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d manufacturing_agents"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  migrate:
+    build: .
+    image: agent-backend:local
+    env_file: .env
+    environment:
+      MIGRATION_DATABASE_URL: postgresql+psycopg://agents_migrator:${DB_MIGRATOR_PASSWORD}@db:5432/manufacturing_agents
+      DATABASE_URL: postgresql+psycopg://agents_app:${DB_APP_PASSWORD}@db:5432/manufacturing_agents
+      TEST_DATABASE_URL: ""
+      READONLY_DATABASE_URL: ""
+      POSTGRES_ADMIN_PASSWORD: ""
+      DB_READONLY_PASSWORD: ""
+    command: ["python", "-m", "app.migrate"]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build: .
+    image: agent-backend:local
+    env_file: .env
+    environment:
+      DATA_DIR: /data                               # attachments, artifacts, generated files
+      CORS_ORIGINS: ${CORS_ORIGINS:-}               # only needed if a browser calls the API cross-origin
+      DATABASE_URL: postgresql+psycopg://agents_app:${DB_APP_PASSWORD}@db:5432/manufacturing_agents
+      MIGRATE_ON_START: "false"
+      # .env holds every identity's secret for host use; the app container gets only its own role's URL
+      MIGRATION_DATABASE_URL: ""
+      TEST_DATABASE_URL: ""
+      READONLY_DATABASE_URL: ""
+      POSTGRES_ADMIN_PASSWORD: ""
+      DB_MIGRATOR_PASSWORD: ""
+      DB_READONLY_PASSWORD: ""
+      DB_APP_PASSWORD: ""
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    volumes:
+      - app-data:/data
+    restart: unless-stopped
+
+volumes:
+  app-data:
+  pg-data:

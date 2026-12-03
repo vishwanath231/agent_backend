@@ -1,0 +1,6 @@
+Dear ${contact_first_name},
+
+We sent you our quotation ${quotation_id} on ${sent_on} (valid until ${valid_until}). May we know if you need any clarification or a revision?
+
+Regards,
+Sales Team

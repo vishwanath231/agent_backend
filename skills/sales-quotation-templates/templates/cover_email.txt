@@ -1,0 +1,8 @@
+Dear ${contact_first_name},
+
+Thank you for your enquiry. Please find attached our quotation ${quotation_id} (version ${version}) valid until ${valid_until}.
+
+${partial_note}We look forward to your order.
+
+Regards,
+Sales Team

@@ -1,0 +1,61 @@
+{
+  "properties": {
+    "intent": {
+      "enum": [
+        "accept",
+        "negotiate",
+        "question",
+        "reject",
+        "out_of_office",
+        "other"
+      ],
+      "title": "Intent",
+      "type": "string"
+    },
+    "lost_reason": {
+      "anyOf": [
+        {
+          "enum": [
+            "price",
+            "delivery",
+            "specification",
+            "competitor",
+            "project_cancelled",
+            "no_response",
+            "other"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Lost Reason"
+    },
+    "competitor": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Competitor"
+    },
+    "confidence": {
+      "maximum": 1,
+      "minimum": 0,
+      "title": "Confidence",
+      "type": "number"
+    }
+  },
+  "required": [
+    "intent",
+    "confidence"
+  ],
+  "title": "Intent",
+  "type": "object"
+}

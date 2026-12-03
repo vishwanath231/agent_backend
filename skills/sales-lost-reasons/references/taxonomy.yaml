@@ -1,0 +1,9 @@
+# OQ-21 default lost-reason taxonomy. Must equal app.agents.sales.service.LOST_REASONS and the Intent.lost_reason enum.
+reasons:
+  price: Customer found our price too high or bought cheaper.
+  delivery: Our delivery date did not meet the customer's need.
+  specification: Specification, drawing or quality requirement could not be met.
+  competitor: Order went to a named competitor for other reasons.
+  project_cancelled: Customer project or requirement cancelled or dropped.
+  no_response: Customer stopped responding after follow-ups.
+  other: None of the above; salesperson adds a note.

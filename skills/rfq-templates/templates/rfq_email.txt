@@ -1,0 +1,12 @@
+Dear ${supplier_name},
+
+Please quote for:
+Item: ${item_id} - ${spec}
+Quantity: ${qty} ${uom}
+Delivery: ${delivery_place}, on or before ${need_by}
+Reply by: ${reply_by}
+
+Please state unit price, freight, taxes, other charges, delivery lead time, payment terms, validity, currency, and any deviation from the specification (mill test certificate required). Please reply on this email thread.
+
+Regards,
+Purchase Team

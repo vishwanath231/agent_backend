@@ -1,0 +1,1 @@
+RFQ ${rfq_id} - ${item_id} ${qty} ${uom}

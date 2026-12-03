@@ -1,0 +1,85 @@
+"""Authentication (Argon2id, server-side sessions, CSRF double-submit), rate limiting and RBAC (Ch 19)."""
+from __future__ import annotations
+
+import hashlib
+import secrets
+import threading
+import time
+from collections import defaultdict, deque
+
+from argon2 import PasswordHasher
+from argon2.exceptions import InvalidHashError, VerifyMismatchError
+
+_ph = PasswordHasher()  # argon2id defaults
+
+
+def hash_password(pw: str) -> str:
+    return _ph.hash(pw)
+
+
+def verify_password(hash_: str, pw: str) -> bool:
+    try:
+        return _ph.verify(hash_, pw)
+    except (VerifyMismatchError, InvalidHashError):
+        return False
+
+
+def new_token() -> tuple[str, str]:
+    """Returns (raw token for cookie, sha256 stored server-side)."""
+    raw = secrets.token_urlsafe(32)
+    return raw, hashlib.sha256(raw.encode()).hexdigest()
+
+
+def token_id(raw: str) -> str:
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+class RateLimiter:
+    def __init__(self) -> None:
+        self._hits: dict[str, deque] = defaultdict(deque)
+        self._lock = threading.Lock()
+
+    def allow(self, key: str, limit: int, window_s: int = 60) -> bool:
+        now = time.monotonic()
+        with self._lock:
+            q = self._hits[key]
+            while q and now - q[0] > window_s:
+                q.popleft()
+            if len(q) >= limit:
+                return False
+            q.append(now)
+            return True
+
+    def reset(self) -> None:
+        with self._lock:
+            self._hits.clear()
+
+
+limiter = RateLimiter()
+
+# RBAC matrix (Ch 19.2), permission -> roles. Row-level filters are applied in the endpoints.
+PERMISSIONS: dict[str, set[str]] = {
+    "sales.read": {"sales_exec", "sales_head", "management", "finance", "agent_operator", "auditor"},
+    "sales.write": {"sales_exec", "sales_head"},
+    "sales.all_rows": {"sales_head", "management", "finance", "agent_operator", "auditor"},
+    "sales.cost_view": {"sales_head", "finance", "management"},
+    "customer.ar_view": {"sales_head", "finance", "management"},
+    "finance.override": {"finance"},
+    "procurement.read": {"purchase_exec", "purchase_manager", "management", "finance", "stores", "quality", "agent_operator", "auditor"},
+    "procurement.write": {"purchase_exec", "purchase_manager"},
+    "procurement.select": {"purchase_exec", "purchase_manager"},
+    "procurement.grn": {"stores", "purchase_manager"},
+    "approvals.read": {"sales_exec", "sales_head", "management", "finance", "purchase_exec", "purchase_manager", "agent_operator", "auditor"},
+    "approvals.decide": {"sales_exec", "sales_head", "management", "finance", "purchase_exec", "purchase_manager"},
+    "agents.read": {"agent_operator", "platform_admin", "management", "sales_head", "purchase_manager", "auditor"},
+    "agents.control": {"agent_operator", "platform_admin"},
+    "emergency_stop": {"agent_operator", "platform_admin", "management"},
+    "policies.read": {"platform_admin", "agent_operator", "sales_head", "purchase_manager", "management", "finance", "auditor"},
+    "policies.write": {"platform_admin"},
+    "audit.read": {"auditor", "platform_admin", "management"},
+    "mail.simulate": {"platform_admin", "agent_operator", "sales_exec", "sales_head", "purchase_exec", "purchase_manager"},
+}
+
+
+def has_perm(roles: list[str], perm: str) -> bool:
+    return bool(set(roles) & PERMISSIONS.get(perm, set()))

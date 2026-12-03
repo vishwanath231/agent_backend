@@ -1,0 +1,69 @@
+{
+  "$defs": {
+    "FieldValue": {
+      "properties": {
+        "value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Value"
+        },
+        "locator": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Locator"
+        }
+      },
+      "title": "FieldValue",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "po_ref": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Po Ref"
+    },
+    "eta": {
+      "$ref": "#/$defs/FieldValue",
+      "default": {
+        "value": null,
+        "locator": null
+      }
+    },
+    "confirmed": {
+      "default": false,
+      "title": "Confirmed",
+      "type": "boolean"
+    },
+    "confidence": {
+      "default": 0.0,
+      "maximum": 1,
+      "minimum": 0,
+      "title": "Confidence",
+      "type": "number"
+    }
+  },
+  "title": "EtaExtraction",
+  "type": "object"
+}
