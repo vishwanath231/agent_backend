@@ -26,3 +26,11 @@ These are the source OQs that affect this build, with the default used so work c
 | OQ-32 | Sales + Procurement instead of Master + Sales | Built Sales + Procurement as requested | — | Reviewer |
 
 New questions raised during the build (PROPOSED answers in `conflicts-and-gaps.md`): C-01 promised date shown on the quote line, C-02 dispatch buffer, C-04 ETA basis, C-07 approver for unapproved-supplier selection.
+
+**PROPOSED (03-Dec-2026): AI usage and cost API.** `GET /api/v1/usage/summary?days=` and `GET /api/v1/usage/runs` (`app/api/usage.py`) are read-only aggregates over `platform.agent_runs`, for the console's Operations & Cost screen. They are not in the implementation document's API list.
+- **Access:** `agents.read`.
+- **Costs:** these are the INR *estimates* recorded per call (`platform/llm.py` price table), not invoices. They are returned as 4-dp strings.
+- **Grouping:** day buckets are IST calendar days. Runs are grouped per task.
+- **Not available:** cache-token and per-user attribution, because `agent_runs` does not record them.
+- **Owner to confirm:** who may see AI spend, and whether the estimate basis is acceptable. Owners: management, IT.
+

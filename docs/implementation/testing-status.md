@@ -2,6 +2,9 @@
 
 Only results that were actually executed are recorded here.
 
+## Usage API run: 03-Dec-2026
+`ruff check .` clean; `pytest -q` 136 passed (292 s) on the local PostgreSQL test database, including the 4 new `tests/test_usage.py` tests.
+
 ## Database architecture (ADR-014), 03-Dec-2026, PostgreSQL only
 ```
 local PostgreSQL 18.4 (Windows service, 127.0.0.1:5432, TimeZone=Asia/Calcutta) - current .env target
@@ -40,6 +43,7 @@ Environment: temporary SQLite per session, `LLM_PROVIDER=fixture`, `MAIL_MODE=si
 | File | Tests | What it covers |
 |---|---|---|
 | `tests/test_units.py` | 16 | PR sizing; RM formula; cost and margin (411.90 / 21.99%); quote and GST totals; landed 294; scoring 93.81 / 63.73 / 80.00; no-history neutrality; credit terms; OTD 93.94%; bands B1/B2/B3 at 25,000 / 25,000.01 / 10,00,000 / 10,00,001; envelope never-invent rules; number grounding; INR grouping; Mon–Sat business days; audit-chain tamper detection |
+| `tests/test_usage.py` | 4 | Usage API: totals, failed %, IST day buckets (00:10 IST lands on the IST day), top-4 features + "other", agent/model shares, per-task run grouping with filters and paging, RBAC (sales_exec 403), `days` validation |
 | `tests/test_xwf01_scenario.py` | 1 | The whole Chapter 13 XWF-01 flow through the API (see below) plus the WF-04 delay and duplicate-delay suppression |
 | `tests/test_skills.py` | 26 | Discovery and clean check; front-matter-only loading; invalid metadata (5); unsafe skills (EXEC tool, wider than agent allowlist, unknown tool, missing section, undeclared file, digits in template, duplicate id); schema contract; selection right/wrong agent, unknown, major-version refusal; prompt composition + progressive loading + includes + cap; structured-output contract; template missing value / path escape / agent mismatch; tool scope deny + trace; failed trace kept after rollback; lost-reason taxonomy = code; recommendation style; injection backstop; eval datasets; admin disable/enable (RBAC, reason, 409 for required, SKILL_DISABLED fails visibly, audit); sales e2e (SA-02…SA-08, JOB-02 follow-up, reply intent, lost analysis); procurement e2e (PR-02/03/04/06, JOB-03 reminder, injection conflict) |
 | `tests/test_failure_paths.py` | 14 | Missing quantity → needs_info → human fix (with If-Match 428/412); rejection (reason required) → revision → new hash → new approval → send once; hash binding (wrong hash 409, edited artifact 409); wrong-role approver 403; prompt injection has no effect; peer unavailable → gaps, no promised date, no shortage guessed; mail send failure → retries → notification → manual retry → exactly one send; duplicate inbound mail; duplicate events; emergency stop blocks send then resumes; auth/CSRF; RBAC row-level and cost masking; supplier totals mismatch → conflict; supplier no response → comparison of received quotes + no-response list |
