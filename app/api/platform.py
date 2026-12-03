@@ -37,7 +37,7 @@ def system_info(user: User = Depends(current_user), db: Session = Depends(get_db
     s = get_settings()
     stop = db.get(AgentControl, controls.EMERGENCY)
     return {"env": s.app_env, "mail_mode": "smtp" if (s.mail_mode == "smtp" and s.allow_external_send) else "simulator",
-            "llm_provider": s.llm_provider, "erp_mode": s.erp_mode, "emergency_stop": bool(stop and stop.paused),
+            "llm_provider": "fixture" if s.llm_mode == "mock" else "litellm", "llm_mode": s.llm_mode, "erp_mode": s.erp_mode, "emergency_stop": bool(stop and stop.paused),
             "data_notice": "Development data from fixture adapters; peer agents AG-03/05/08 are simulated stubs."
             if s.erp_mode == "fixture" else None}
 

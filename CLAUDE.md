@@ -13,7 +13,7 @@ This repository is the **backend service** only. The React console is a separate
   - `app/platform/`: the shared foundation:
     - task queue + workers (`runtime.py`), workflow engine, events outbox, scheduler;
     - approvals, policies, and the execution service (the sole external writer);
-    - mail, LLM gateway, audit hash chain.
+    - mail, the LLM client (`llm.py`, `llm_client.py`, `model_routing.py`), audit hash chain.
   - Agents: `app/agents/sales/` (AG-02), `app/agents/procurement/` (AG-04), `app/agents/stubs/peers.py` (simulated AG-03/AG-05/AG-08).
   - `app/api/`: the REST API (`/api/v1`); RBAC lives in `app/core/security.py`.
 - `migrations/`: Alembic (PostgreSQL only).
@@ -22,7 +22,9 @@ This repository is the **backend service** only. The React console is a separate
 - `tools/`: git-hook helpers (Node).
 - `skills/`: runtime business skills (SKL-SA/PR/PL, one folder per `SKILL.md`), loaded by `app/platform/skills.py`.
 - `.claude/skills/`: development skills for Claude Code and engineers. The app never loads these.
-- `docs/`: analysis, architecture (ADRs), database, implementation tracking.
+- `docs/`: analysis, architecture (ADRs), database, implementation tracking, infrastructure (LLM gateway).
+- The LiteLLM gateway is a **separate project**, `../litellm-gateway` (own compose, own `.env` holding the upstream key).
+  Never move the provider key or master key back here; this repo holds only `LLM_MODE`, `LITELLM_BASE_URL` and agent keys.
 - `deploy/postgres/initdb/`: roles and databases for a fresh PostgreSQL volume.
 
 ## Commands (repository root)
@@ -38,8 +40,9 @@ npm run check                               # = pre-push: ruff, alembic check, s
 .venv/Scripts/python scripts/gen_data_dictionary.py        # regenerate docs/database/data-dictionary.md + erd.md
 python -m app.platform.skills check           # validate all runtime skills (also runs at start-up)
 python -m app.platform.skills export-schemas  # regenerate skills/*/schemas/*.json from output models
-python -m app.platform.skill_eval [--skill SKL-SA-02] [--yes]   # replay eval.jsonl on the _test DB; --yes needed for Claude providers
-docker compose up --build                   # PostgreSQL + one-shot migrate + api on 127.0.0.1:8000
+python -m app.platform.skill_eval [--skill SKL-SA-02] [--yes]   # replay eval.jsonl on the _test DB; --yes + LITELLM_EVAL_API_KEY for the gateway
+LITELLM_TEST_BASE_URL=http://127.0.0.1:4400 .venv/Scripts/python -m pytest tests/gateway -q   # needs ../litellm-gateway/docker-compose.test.yml up; 0 tokens
+docker compose up --build                   # one-shot migrate + api on 127.0.0.1:8000, using the host's PostgreSQL
 ```
 On Windows Git Bash use `python -X utf8`.
 
@@ -52,6 +55,10 @@ On Windows Git Bash use `python -X utf8`.
 6. No hardcoded credentials. Secrets come from environment (`.env`, never committed).
 7. Don't claim tests pass unless you ran them; record results in `docs/implementation/testing-status.md`.
 8. No unrestricted DB/shell/HTTP tools for agents; tools are typed, allowlisted per agent (`agents/tool_registry.py`).
+9. **Claude only through the LiteLLM gateway** (`platform/llm_client.py`, ADR-016). The app holds only the agent virtual
+   keys: never `ANTHROPIC_API_KEY` or the LiteLLM master key, never a direct Anthropic client, never a silent fallback
+   to one. Route by alias in skill front matter, not by model id. Tests use `LLM_MODE=mock`; never spend tokens in
+   tests without the user's approval. Keep SDK and gateway retries at 0 (the app client is the one retrying layer).
 
 ## Conventions
 - Money: `Decimal` via `core/money.py` (2 dp amounts, 4 dp unit prices), INR with Indian grouping in UI. Time: stored UTC, business dates IST, Mon–Sat business days.
@@ -68,5 +75,7 @@ On Windows Git Bash use `python -X utf8`.
 - A skill is versioned prompt text, templates or reference data — never code, never business arithmetic. Rules stay in code; rules skills only state them for the model.
 - Front matter must validate (`SkillMeta`); all 12 sections present; declare every file; `python -m app.platform.skills check` must report 0 errors before commit.
 - `allowed_tools` may only narrow the agent allowlist; never an EXEC tool. Guardrail/rules skills are `required` and cannot be disabled.
+- Model routing is front matter: `model_alias`, `allowed_model_aliases`, `fallback_aliases` (stronger only),
+  `escalation`, `max_output_tokens`, `max_duration_s` (`docs/architecture/model-routing.md`); `skills check` rejects downgrades.
 - Any content change bumps `version`; a breaking change bumps the major and the caller's `major=` pin. Re-run `skill_eval` (fixture) and the tests; Claude-provider evals need the user's approval for spend.
 - Use `skills.structured` / `skills.render` / `skills.execute(...)` from capabilities; do not inline prompts in agent code. Templates take `${name}` values computed by code; no digits in templates.

@@ -3,13 +3,13 @@
 _Last updated: 03-Dec-2026_
 
 ## Summary
-The application runs end to end: backend API with workers and scheduler, AG-02 and AG-04, peer stubs, and the React UI. The full Chapter 13 cross-agent scenario and 14 failure/safety paths pass as automated tests. It is **not production-ready**: external integrations are fixtures or simulators, the Claude provider has not been evaluated on real data, there is no AV scanning, and the Docker image has not been built (see `next-steps.md`).
+The application runs end to end: backend API with workers and scheduler, AG-02 and AG-04, peer stubs, and the React UI. The full Chapter 13 cross-agent scenario and 14 failure/safety paths pass as automated tests. It is **not production-ready**: external integrations are fixtures or simulators, Claude (now reached only through the LiteLLM gateway, ADR-016) has not been called live or evaluated on real data, there is no AV scanning, and the Docker image has not been built (see `next-steps.md`).
 
 ## Component status
 | Component | Status | Notes |
 |---|---|---|
 | Core (config, money, time, errors, logging, security) | TESTED | |
-| Database architecture (ADR-014): 54 tables in 9 schemas of `manufacturing_agents`, Alembic `0001_schemas`…`0009_fk_indexes` | TESTED | `app.migrate upgrade/current/heads/check` executed; drift test; base↔head cycle test; `verify_database.py` 16/16; docs in `docs/database/` |
+| Database architecture (ADR-014): 54 tables in 9 schemas of `manufacturing_agents`, Alembic `0001_schemas`…`0010_llm_gateway_attribution` | TESTED | `app.migrate upgrade/current/heads/check` executed; drift test; base↔head cycle test; `verify_database.py` 16/16; docs in `docs/database/` |
 | Least-privilege roles (`agents_migrator`, `agents_app`, `agents_readonly`), append-only audit log + snapshots | TESTED | Init script ran on a fresh volume; 13 privilege probes as `agents_app`; trigger blocks owner too; compose keeps other roles' secrets out of the app container |
 | Approved-artifact snapshots (`governance.artifact_snapshots`), procurement requirements (16.3.18) | TESTED | Snapshot re-hash check (`APPROVAL_STALE`), revision keeps old snapshot; requirement open → converted, demand confirmed |
 | Seeds split (system / demo / test), idempotent per natural key | TESTED | second run inserts 0 rows; demo refused in production |
@@ -21,8 +21,13 @@ The application runs end to end: backend API with workers and scheduler, AG-02 a
 | Approvals (bands, matrix, stages, hash binding, self-approval, supersede) | TESTED | Delegation and expiry implemented; no dedicated test |
 | Execution service (idempotent sends, simulator/SMTP gate) | TESTED | SMTP path not exercised (by design: no real sends) |
 | Mail ingest/threading, .eml upload | TESTED (ingest) | .eml endpoint not tested |
-| LLM gateway: fixture provider | TESTED | |
-| LLM gateway: Claude providers (`anthropic`, `foundry`) | TESTED against a mocked HTTP endpoint | Request shape, auth header, deployment names, prompt composition, errors, refusal and budget tested offline; **no real call made** (needs the user's key) |
+| LLM: mock mode (`LLM_MODE=mock`, deterministic fixture extractors) | TESTED | default; all unit tests |
+| LLM gateway: LiteLLM v1.112.1 (ADR-016) — config, keys, DB init, Redis, compose profile, provisioner | TESTED against the real pinned image with a mock Anthropic upstream | `tests/gateway` 17 passed; **no live Anthropic call** (no key in this environment) |
+| LLM client (`llm_client.py`): per-agent keys, admission control, bounded retries, retry-after, error taxonomy, streaming, tools | TESTED (unit, 57 + gateway, 17) | |
+| Model routing (`model_routing.py`, skill front matter): aliases, fallback (stronger only), escalation (off) | TESTED | Extraction moved Opus → Sonnet: PROPOSED until a live eval |
+| LLM observability: `agent_runs` attribution (0010), `/api/v1/llm/gateway`, `/api/v1/llm/stats`, `/metrics` | TESTED | Console screen for these: not yet built (frontend repository) |
+| LLM load test (10/25/50/100 concurrent tasks) | EXECUTED against the mock upstream | `docs/infrastructure/llm-load-testing.md`; live run pending |
+| Direct Claude providers (`anthropic`, `foundry`) | REMOVED | replaced by the gateway; start-up refuses them with a pointer |
 | Documents (PDF text, Excel cells) | TESTED | |
 | AG-02 capabilities | TESTED | See RTM for per-requirement status |
 | AG-04 capabilities | TESTED | See RTM |
@@ -77,3 +82,27 @@ The application runs end to end: backend API with workers and scheduler, AG-02 a
   - **Keys in `.env` never reached the SDK during local runs.** The SDK read `os.environ`, but pydantic settings does not export `.env` values there. Credentials are now passed from Settings.
   - **Refusals were reported as schema errors.** `messages.parse()` validated the empty text before `stop_reason` could be checked, so a refusal came back as `SCHEMA_INVALID` instead of `LLM_REFUSED`. The gateway now uses `create()` with a JSON-schema `output_config`, checks `stop_reason`, then validates.
   - **Refused or invalid answers were not costed.** They now count their tokens against the daily budget.
+
+## LiteLLM gateway (03-Dec-2026, ADR-016)
+- **What changed:**
+  - All Claude calls go through a self-hosted LiteLLM Proxy. The provider key lives only there; the app holds the AG-02 and AG-04 virtual keys.
+  - `LLM_MODE=mock|gateway` replaces `LLM_PROVIDER`; the `anthropic` and `foundry` paths were removed (with `tests/test_llm_providers.py`).
+  - Skills route by alias (`fast-model`, `standard-model`, `reasoning-model`); six model-backed skills were bumped to 1.1.0.
+- **New:**
+  - `../litellm-gateway/`: config, `keys.yaml`, the idempotent DB init script, provisioner, secret generator, model check, start script, load test and mock upstream.
+  - `../litellm-gateway/docker-compose.test.yml` (test harness).
+  - The gateway is a separate project, `../litellm-gateway` (own compose and `.env`, shared internal network `llm-gateway`). It was split out of this repository on 03-Dec-2026 at the user's request.
+  - `app/platform/llm_client.py`, `model_routing.py`, `app/api/llm.py`.
+  - Migration `0010_llm_gateway_attribution`, applied to the dev DB.
+  - Docs: `docs/architecture/llm-gateway.md`, `model-routing.md`, `docs/infrastructure/*`.
+- **Behaviour change in the task queue:**
+  - `LLM_RATE_LIMITED` and `LLM_BACKPRESSURE` are retryable, and the re-queue delay honours the gateway's `retry-after`.
+  - Claiming prefers agents below `WORKER_MAX_INFLIGHT_PER_AGENT` running tasks (work-conserving).
+- **Fixed while testing:**
+  - The fairness cap first idled workers when only one agent had work, and the two concurrency tests in `test_postgres.py` caught it. Claiming now falls back to any runnable task.
+  - Provisioner key rotation deleted the new key (it compared the raw key with the stored hash). It also trusted `/key/info`, which LiteLLM answers from a stale cache for deleted keys. It now uses the SHA-256 token and `/key/list`.
+- **Not verified (blocked):**
+  - live Anthropic calls and model availability (no API key);
+  - the real `litellm_gateway` database on the host server (no PostgreSQL superuser credentials here; the script was verified in a disposable PostgreSQL 18 container, twice);
+  - a full gateway start against the host server, for the same reason.
+

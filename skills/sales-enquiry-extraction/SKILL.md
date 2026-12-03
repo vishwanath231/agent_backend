@@ -1,7 +1,7 @@
 ---
 id: SKL-SA-02
 name: sales-enquiry-extraction
-version: 1.0.0
+version: 1.1.0
 description: Turns a customer enquiry or RFQ email into the EnquiryExtraction schema (customer, lines, quantities, dates, delivery terms) without inventing values; gaps go to missing_fields.
 kind: instruction
 agents: [AG-02]
@@ -10,7 +10,13 @@ owner: Tech lead + eval run
 bindings:
   - capability: SALES.EXTRACT_ENQUIRY
     purpose: sales.extract_enquiry
-model_tier: strong
+model_alias: standard-model
+allowed_model_aliases: [standard-model, reasoning-model]
+escalation:
+  to: reasoning-model
+  below_confidence: 0.5
+max_output_tokens: 8000
+max_duration_s: 180
 output_model: app.agents.sales.extraction:EnquiryExtraction
 output_schema: schemas/enquiry-extraction.schema.json
 prompt_examples: examples/fewshots.md

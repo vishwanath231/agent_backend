@@ -65,8 +65,15 @@ class EvalSpec(BaseModel):
     min_accuracy: float = Field(ge=0, le=1)
 
 
-class SkillMeta(BaseModel):
+class EscalationSpec(BaseModel):
+    """Opt-in, single-step escalation to a stronger alias when a VALID result reports low confidence."""
     model_config = ConfigDict(extra="forbid")
+    to: str
+    below_confidence: float
+
+
+class SkillMeta(BaseModel):
+    model_config = ConfigDict(extra="forbid", protected_namespaces=())
     id: str
     name: str
     version: str
@@ -79,7 +86,15 @@ class SkillMeta(BaseModel):
     always_include_for: list[str] = Field(default_factory=list)
     includes: list[str] = Field(default_factory=list)
     allowed_tools: list[str] = Field(default_factory=list)
-    model_tier: Literal["fast", "strong"] | None = None
+    model_tier: Literal["fast", "strong"] | None = None  # DEPRECATED: use model_alias (fast -> fast-model, strong -> standard-model)
+    # Model routing (app/platform/model_routing.py, docs/architecture/model-routing.md). Aliases, never model ids:
+    # the gateway maps aliases to the actual Claude models, so a model change never edits a skill.
+    model_alias: str | None = None                # preferred alias
+    allowed_model_aliases: list[str] = Field(default_factory=list)  # every alias this skill may run on (default: preferred only)
+    fallback_aliases: list[str] = Field(default_factory=list)       # permitted availability fallbacks (stronger only)
+    escalation: EscalationSpec | None = None
+    max_output_tokens: int | None = Field(None, ge=256, le=64000)   # per model call
+    max_duration_s: int | None = Field(None, ge=5, le=600)          # whole call incl. retries/fallback
     output_model: str | None = None   # "module:Class" - the Pydantic schema the model output must match
     output_schema: str | None = None  # exported JSON Schema of output_model (contract file)
     prompt_examples: str | None = None
@@ -330,8 +345,14 @@ class SkillRegistry:
             if m.kind in {"guardrail", "rules"} and not m.required:
                 errs.append(f"{m.id}: {m.kind} skills must be required (cannot be disabled)")
             if m.kind == "instruction":
-                if not (m.model_tier and m.output_model and any(b.purpose for b in m.bindings)):
-                    errs.append(f"{m.id}: instruction skills need model_tier, output_model and a purpose binding")
+                from app.platform import model_routing
+
+                errs.extend(model_routing.validate(m.id, m.model_alias, m.model_tier, m.allowed_model_aliases, m.fallback_aliases,
+                                                   m.escalation.model_dump() if m.escalation else None))
+                if m.escalation and not _has_confidence(m.output_model):
+                    errs.append(f"{m.id}: escalation needs an output model with a numeric `confidence` field")
+                if not ((m.model_alias or m.model_tier) and m.output_model and any(b.purpose for b in m.bindings)):
+                    errs.append(f"{m.id}: instruction skills need model_alias, output_model and a purpose binding")
                 elif m.output_schema:
                     model = load_model(m.output_model)
                     on_disk = json.loads((s.dir / m.output_schema).read_text(encoding="utf-8"))
@@ -361,6 +382,13 @@ def load_model(dotted: str) -> type[BaseModel]:
 
     mod, _, cls = dotted.partition(":")
     return getattr(importlib.import_module(mod), cls)
+
+
+def _has_confidence(dotted: str | None) -> bool:
+    if not dotted:
+        return False
+    f = load_model(dotted).model_fields.get("confidence")
+    return f is not None and f.annotation in (float, int, float | None)
 
 
 _registry: SkillRegistry | None = None
@@ -442,8 +470,14 @@ def select(db: Session, agent_id: str, *, skill_id: str | None = None, purpose: 
 class Prompt:
     primary: Skill
     system: str
-    tier: str
+    tier: str  # deprecated label kept for compatibility; routing uses `route`
     skills: list[str]  # "SKL-x@ver" in prompt order
+
+    @property
+    def route(self):
+        from app.platform import model_routing
+
+        return model_routing.resolve(self.primary.meta)
 
     @property
     def included(self) -> list[str]:
@@ -475,7 +509,8 @@ def build_prompt(db: Session, agent_id: str, purpose: str, *, major: int | None 
     if len(system) > MAX_PROMPT_CHARS:
         raise ToolError(f"composed skill prompt for {purpose} is {len(system)} chars (cap {MAX_PROMPT_CHARS})",
                         code="PROMPT_TOO_LARGE", extra={"retryable": False})
-    return Prompt(primary=primary, system=system, tier=primary.meta.model_tier or "fast", skills=[s.ref for s in ordered])
+    tier = primary.meta.model_tier or ("fast" if (primary.meta.model_alias or "fast-model") == "fast-model" else "strong")
+    return Prompt(primary=primary, system=system, tier=tier, skills=[s.ref for s in ordered])
 
 
 # ------------------------------------------------------------------ execution scope and tracing
@@ -599,9 +634,11 @@ def check_tool(tool_id: str) -> str | None:
 
 # ------------------------------------------------------------------ convenience wrappers used by agents
 def structured(db: Session, *, agent_id: str, purpose: str, content: str, schema: type[T], fixture: Callable[[str], T],
-               task_id: str | None = None, capability: str | None = None, major: int | None = 1) -> tuple[T, dict]:
+               task_id: str | None = None, capability: str | None = None, major: int | None = 1,
+               tools: list[str] | None = None) -> tuple[T, dict]:
     """LLM call whose system prompt is composed from skills. The skill's declared output model must be the
-    schema used, so a skill cannot silently change the contract."""
+    schema used, so a skill cannot silently change the contract. The model alias comes from the skill's routing
+    declaration (model_routing.resolve). `tools` (read tool ids) are offered only if the skill allows them."""
     from app.platform import llm
 
     p = build_prompt(db, agent_id, purpose, major=major)
@@ -610,8 +647,8 @@ def structured(db: Session, *, agent_id: str, purpose: str, content: str, schema
         raise ToolError(f"{p.primary.id} declares output {declared}, caller uses {schema.__name__}", code="SKILL_SCHEMA_MISMATCH",
                         extra={"retryable": False})
     with execute(db, agent_id, p.primary, capability=capability, purpose=purpose, task_id=task_id, included=p.included):
-        out, meta = llm.structured(db, purpose=purpose, tier=p.tier, instructions=p.system, content=content, schema=schema,
-                                   fixture=fixture, agent_id=agent_id, task_id=task_id, skill_versions=p.skills)
+        out, meta = llm.structured(db, purpose=purpose, route=p.route, instructions=p.system, content=content, schema=schema,
+                                   fixture=fixture, agent_id=agent_id, task_id=task_id, skill_versions=p.skills, tools=tools)
     return out, {**meta, "skills": p.skills}
 
 

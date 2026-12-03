@@ -15,7 +15,7 @@ These are the source OQs that affect this build, with the default used so work c
 | OQ-15 | Recoverable GST excluded from landed cost? | Excluded | `procurement/service.landed` | Finance |
 | OQ-16 | Follow-ups without approval? | Never automatic; the salesperson's Send is the approval | `/sales/followups/{id}/send` | Sales head |
 | OQ-17 | Send window | Mon–Sat 09:00–19:00 IST is defined, but **enforcement is off** by default (`enforce: false`) | `policies.send_window` | Operations |
-| OQ-18 / OQ-19 | External LLM allowed for drawings/customer data; model choice | Fixture by default; Claude opt-in (Opus 5.5 extraction, Haiku 5.5 classification) | `LLM_PROVIDER` | IT security, management |
+| OQ-18 / OQ-19 | External LLM allowed for drawings/customer data; model choice | Mock by default; Claude only through the LiteLLM gateway (ADR-016): Haiku 5.5 classification, Sonnet 5.5 extraction, Opus 5.5 escalation (off). Email/attachment text is sent to the upstream: Anthropic's API or, with `LLM_UPSTREAM=foundry`, the Microsoft Foundry resource (`docs/infrastructure/llm-security.md`) | `LLM_MODE`, gateway `CLAUDE_*_MODEL` | IT security, management |
 | OQ-20 / OQ-29 | Who sees AR, cost, margin | sales_head, finance, management | `core/security.PERMISSIONS` | Finance |
 | OQ-21 | Lost-reason taxonomy | price, delivery, specification, competitor, project_cancelled, no_response, other | `sales/service.LOST_REASONS` | Sales head |
 | OQ-23 | Workflow engine instead of AG-00 | Yes (ADR-003) | `platform/workflow.py` | Architecture board |
@@ -33,4 +33,13 @@ New questions raised during the build (PROPOSED answers in `conflicts-and-gaps.m
 - **Grouping:** day buckets are IST calendar days. Runs are grouped per task.
 - **Not available:** cache-token and per-user attribution, because `agent_runs` does not record them.
 - **Owner to confirm:** who may see AI spend, and whether the estimate basis is acceptable. Owners: management, IT.
+
+**PROPOSED (03-Dec-2026): LiteLLM gateway limits, budgets and routing (ADR-016).**
+- **Limits:** the gateway's rate limits and budgets in `../litellm-gateway/keys.yaml` are placeholders:
+  - team 40 rpm / 60k tpm / USD 25 per day;
+  - per agent 16 rpm / 24k tpm / 4 parallel / USD 10 per day.
+  They must be set from the Anthropic Console limits of the account that is used. Owners: IT, finance.
+- **Extraction model:** customer enquiry and supplier quote extraction moved from Opus to Sonnet (`standard-model`), with escalation to Opus off. This needs a live `skill_eval --yes` on anonymised real cases before production. Owners: sales head, purchase manager; spend approval from management.
+- **Foundry deployments (03-Dec-2026):** the Foundry resource has `claude-haiku-5-5` and `claude-opus-5-5` deployments (Global Standard), and no Sonnet. Both are live-verified. Responses report `inference_geo: global`, so requests may be processed in any Azure region: decide whether that satisfies OQ-18 or whether a regional/data-zone deployment is needed. Until a Sonnet deployment exists, `standard-model` maps to the Opus deployment in `.env`. Quality is as before; the cost per extraction is higher. Deploying `claude-sonnet-5-5` and changing `CLAUDE_STANDARD_MODEL` needs no app change. Owner: IT; cost decision: management.
+- **Data retention:** the gateway keeps spend logs (tags, tokens, cost; no prompts) in `litellm_gateway` indefinitely. A retention period is needed (OQ-27/OQ-28). Owner: IT.
 

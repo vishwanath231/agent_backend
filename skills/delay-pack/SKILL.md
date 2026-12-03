@@ -1,7 +1,7 @@
 ---
 id: SKL-PR-08
 name: delay-pack
-version: 1.0.0
+version: 1.1.0
 description: Supplier PO confirmation and ETA extraction (PO reference, confirmed flag, committed or revised date) and the WF-04 delay pack structure with the supplier recovery follow-up draft.
 kind: instruction
 agents: [AG-04]
@@ -11,7 +11,11 @@ bindings:
   - capability: PRC.TRACK_CONFIRM
     purpose: procurement.extract_eta
   - capability: PRC.DELAY_MANAGE
-model_tier: fast
+model_alias: fast-model
+allowed_model_aliases: [fast-model, standard-model]
+fallback_aliases: [standard-model]
+max_output_tokens: 2048
+max_duration_s: 60
 output_model: app.agents.procurement.extraction:EtaExtraction
 output_schema: schemas/eta-extraction.schema.json
 templates: [templates/supplier_followup.txt]

@@ -1,0 +1,106 @@
+{
+  "latency_ms": 800,
+  "per_agent": 4,
+  "max_retries": 2,
+  "processes": 1,
+  "results": [
+    {
+      "tasks": 10,
+      "wall_s": 6.85,
+      "tasks_ok": 10,
+      "calls": 20,
+      "calls_ok": 20,
+      "calls_per_min": 175.2,
+      "call_p50_s": 4.19,
+      "call_p95_s": 5.98,
+      "call_max_s": 5.98,
+      "task_p50_s": 5.12,
+      "task_p95_s": 6.84,
+      "retries": 0,
+      "errors": {},
+      "peak_in_flight": {
+        "AG-02": 4,
+        "AG-04": 4
+      },
+      "ok_by_agent": {
+        "AG-02": 5,
+        "AG-04": 5
+      },
+      "mean_call_s": 2.73
+    },
+    {
+      "tasks": 25,
+      "wall_s": 6.96,
+      "tasks_ok": 25,
+      "calls": 50,
+      "calls_ok": 50,
+      "calls_per_min": 431.3,
+      "call_p50_s": 0.91,
+      "call_p95_s": 4.55,
+      "call_max_s": 6.11,
+      "task_p50_s": 3.6,
+      "task_p95_s": 5.44,
+      "retries": 0,
+      "errors": {},
+      "peak_in_flight": {
+        "AG-02": 4,
+        "AG-04": 4
+      },
+      "ok_by_agent": {
+        "AG-02": 13,
+        "AG-04": 12
+      },
+      "mean_call_s": 1.87
+    },
+    {
+      "tasks": 50,
+      "wall_s": 12.27,
+      "tasks_ok": 50,
+      "calls": 100,
+      "calls_ok": 100,
+      "calls_per_min": 489.1,
+      "call_p50_s": 0.92,
+      "call_p95_s": 9.86,
+      "call_max_s": 11.37,
+      "task_p50_s": 6.99,
+      "task_p95_s": 10.75,
+      "retries": 0,
+      "errors": {},
+      "peak_in_flight": {
+        "AG-02": 4,
+        "AG-04": 4
+      },
+      "ok_by_agent": {
+        "AG-02": 25,
+        "AG-04": 25
+      },
+      "mean_call_s": 3.24
+    },
+    {
+      "tasks": 100,
+      "wall_s": 21.42,
+      "tasks_ok": 96,
+      "calls": 196,
+      "calls_ok": 192,
+      "calls_per_min": 549.1,
+      "call_p50_s": 0.96,
+      "call_p95_s": 18.73,
+      "call_max_s": 20.48,
+      "task_p50_s": 12.37,
+      "task_p95_s": 21.13,
+      "retries": 0,
+      "errors": {
+        "backpressure": 4
+      },
+      "peak_in_flight": {
+        "AG-02": 4,
+        "AG-04": 4
+      },
+      "ok_by_agent": {
+        "AG-02": 48,
+        "AG-04": 48
+      },
+      "mean_call_s": 5.78
+    }
+  ]
+}

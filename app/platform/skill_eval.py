@@ -3,7 +3,8 @@ function production uses (gateway + skills + grounding), and scores the result.
 
     python -m app.platform.skill_eval                 # all skills, configured provider
     python -m app.platform.skill_eval --skill SKL-SA-02
-    python -m app.platform.skill_eval --yes           # required when LLM_PROVIDER=anthropic (spends tokens)
+    python -m app.platform.skill_eval --yes           # required when LLM_MODE=gateway (spends tokens; uses the
+                                                      # gateway's `evaluation` virtual key, LITELLM_EVAL_API_KEY)
 
 Case format (one JSON object per line):
     {"id": "...", "input": {...}, "expect": {"path.to.field": value | {"contains": x} | {"nonempty": true} | {"len": n}},
@@ -128,7 +129,8 @@ def evaluate(db: Session, skill_id: str) -> SkillReport:
         except Exception as exc:  # noqa: BLE001 - a crash is a failed case, reported as such
             failures.append(f"error: {type(exc).__name__}: {exc}")
         results.append(CaseResult(case["id"], not failures, bool(case.get("critical")), failures))
-    return SkillReport(s.id, s.meta.version, get_settings().llm_provider, results, s.meta.eval.min_accuracy)
+    provider = "litellm" if get_settings().llm_mode == "gateway" else "fixture"
+    return SkillReport(s.id, s.meta.version, provider, results, s.meta.eval.min_accuracy)
 
 
 def evaluate_all(db: Session, only: str | None = None) -> list[SkillReport]:
@@ -142,11 +144,15 @@ def main(argv: list[str] | None = None) -> int:
 
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--skill")
-    ap.add_argument("--yes", action="store_true", help="confirm spending tokens when LLM_PROVIDER=anthropic")
+    ap.add_argument("--yes", action="store_true", help="confirm spending tokens when LLM_MODE=gateway")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
-    if get_settings().llm_provider in {"anthropic", "foundry"} and not a.yes:
-        print(f"LLM_PROVIDER={get_settings().llm_provider}: this evaluation calls Claude and spends tokens. Re-run with --yes.")
+    gateway = get_settings().llm_mode == "gateway"
+    if gateway and not a.yes:
+        print("LLM_MODE=gateway: this evaluation calls Claude through the gateway and spends tokens. Re-run with --yes.")
+        return 2
+    if gateway and not get_settings().litellm_eval_api_key.get_secret_value():
+        print("LLM_MODE=gateway: set LITELLM_EVAL_API_KEY (the gateway's `evaluation` identity); agent keys are not used for evals")
         return 2
     import app.agents.tool_registry  # noqa: F401
 
@@ -161,8 +167,14 @@ def main(argv: list[str] | None = None) -> int:
     migrate.upgrade("head", url)
     eng = init_engine(url)
     db = SessionLocal()
+    from app.platform.llm_client import use_identity
+
     try:
-        reports = evaluate_all(db, a.skill)
+        if gateway:
+            with use_identity("evaluation"):  # attributed and budgeted separately from the agents' runtime keys
+                reports = evaluate_all(db, a.skill)
+        else:
+            reports = evaluate_all(db, a.skill)
     finally:
         db.rollback()
         db.close()

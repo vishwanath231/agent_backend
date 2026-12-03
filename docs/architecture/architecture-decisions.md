@@ -13,7 +13,7 @@
 **Status:** accepted. **Decision:** every number, date, score, band and policy decision is computed in code; the LLM only maps untrusted text to schemas; extracted numbers must be grounded. **Consequence:** results can be reproduced (Chapter 13 numbers are asserted in tests), and prompt injection cannot change commercial outcomes.
 
 ## ADR-005 Fixture LLM provider as default
-**Status:** accepted. **Decision:** a rule-based provider implements the same output schemas and is labelled `provider=fixture`. The Claude provider is opt-in with a budget cap. **Consequence:** tests and demos are free and deterministic. Quality on real mail must still be measured with the Claude provider.
+**Status:** accepted; amended by ADR-016 (the fixture is now `LLM_MODE=mock`; Claude is reached only through the gateway). **Decision:** a rule-based provider implements the same output schemas and is labelled `provider=fixture`. The Claude provider is opt-in with a budget cap. **Consequence:** tests and demos are free and deterministic. Quality on real mail must still be measured with the Claude provider.
 
 ## ADR-006 Hash-bound approvals
 **Status:** accepted. **Decision:** an approval stores artifact type, id, version and the SHA-256 of a canonical content projection. Decisions and executions re-verify the hash. Edits supersede pending approvals. **Consequence:** an approval can never authorise content other than what the approver saw.
@@ -74,3 +74,17 @@ Decimals use unconstrained `numeric`, so the stored scale, and therefore approva
 - **A cross-origin SPA calling the API directly.** That needs CORS with credentials and `SameSite=None` cookies, which weakens CSRF protection.
 
 **Consequence:** two release pipelines. API contract changes must stay backward compatible for one frontend release; the OpenAPI document at `/api/openapi.json` is the contract. The original combined repository is left unchanged.
+
+## ADR-016 Self-hosted LiteLLM gateway for all Claude calls
+**Status:** accepted (user request "Implement Production-Ready LiteLLM Gateway for AG-02 and AG-04", 03-Dec-2026). Amends ADR-005 and replaces the direct Anthropic/Foundry providers. **Decision:**
+- Every model call goes from the app through a self-hosted LiteLLM Proxy (pinned `v1.112.1` by digest) on an internal-only network. The Anthropic-native `/v1/messages` API is used through the official SDK.
+- The provider key exists only in the gateway. AG-02 and AG-04 each have a virtual key with allowed aliases, rpm/tpm/parallel limits, a daily budget and an expiry; dev, eval and a read-only ops key are separate. Keys are provisioned idempotently from `../litellm-gateway/keys.yaml`.
+- Skills route by alias (`fast-model`, `standard-model`, `reasoning-model`); the mapping to model ids is gateway configuration. Fallback only to a stronger declared alias, only on overload/provider errors; escalation only by declared confidence threshold, off by default.
+- One retrying layer: the app client (bounded, jittered, honours retry-after); SDK and gateway retries are 0; long waits go back to the task queue. App-side per-agent admission control is the precise limiter; the gateway's limits (approximate across workers, measured) are the safety net.
+- Gateway state lives in a dedicated `litellm_gateway` database and role on the existing PostgreSQL server, and in a dedicated Redis. Prompts are not stored.
+- No silent fallback: `LLM_MODE` is `mock` or `gateway`; a gateway failure is a retryable error.
+- The upstream is a gateway setting, `LLM_UPSTREAM=anthropic|foundry`. Microsoft Foundry is reached through LiteLLM's `azure_ai` provider at `<resource>.services.ai.azure.com/anthropic`. The previous in-app Foundry provider was removed, and Foundry stays available through the gateway.
+
+**Not adopted:** keeping the direct provider path as a fallback (it would bypass limits, budgets and attribution, and needs the provider key in the app); LiteLLM's OpenAI-compatible `/chat/completions` (translation loses Anthropic-native structured output and tool fields); LiteLLM's own retries and fallbacks (they would multiply retries and could downgrade a model); duplicate same-key deployments for "capacity" (one account has one quota).
+
+**Consequence:** one more service to operate (with its DB and Redis); model changes and key rotation need no app deploy; per-agent usage is attributable end to end (`agent_runs.gateway_call_id` = gateway `request_id`). Live behaviour against Anthropic is not yet verified (no key in this environment). Details: `llm-gateway.md`, `model-routing.md`, `docs/infrastructure/`.

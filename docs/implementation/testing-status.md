@@ -2,6 +2,34 @@
 
 Only results that were actually executed are recorded here.
 
+## Microsoft Foundry upstream for the gateway: 03-Dec-2026
+```
+harness HARNESS_UPSTREAM=foundry (LiteLLM azure_ai → mock at /anthropic/v1/messages, x-api-key)
+  pytest tests/gateway → 17 passed, 2 skipped; then back to anthropic → 17 passed, 2 skipped
+verify_models.py: anthropic (Models API) OK ×3; foundry --probe OK ×3; a wrong deployment name → FAIL, exit 1
+tests/test_llm_gateway.py + test_skills.py → 84 passed (incl. production refusal of ANTHROPIC_FOUNDRY_API_KEY)
+real resource rg-claudeagentapi-resource: POST /anthropic/v1/messages without a key → 401 (reachable; no key used)
+```
+**LIVE (later the same day):** with the user's key in `.env`, `verify_models.py --probe` (run as above) answered OK for all three aliases: fast → `claude-haiku-5-5`, standard and reasoning → `claude-opus-5-5`. That is 3 calls, 30 input and 3 output tokens. The responses report `inference_geo: global` (Global Standard deployment; relevant to OQ-18).
+**Not yet live:** structured output, tools, streaming and the agent flows through the gateway on Foundry. They are mock-verified only; the gateway itself is not started (needs the `litellm_gateway` DB).
+
+## LiteLLM gateway (ADR-016): 03-Dec-2026
+```
+pytest -q --ignore=tests/gateway (LLM_MODE=mock, local PG 18 _test DB)   → 176 passed (267 s)
+  incl. tests/test_llm_gateway.py 57 (client, routing, retries, fallback, escalation, admission, tools, endpoints)
+LITELLM_TEST_BASE_URL=http://127.0.0.1:4400 pytest tests/gateway         → 17 passed, 2 skipped (live smoke: no key)
+  real ghcr.io/berriai/litellm:v1.112.1 (digest-pinned) + PG 18 + Redis 8.4 + mock Anthropic upstream; 0 tokens
+  incl. AG-02, AG-04 and the Chapter 13 XWF-01 scenario end to end through the gateway
+ruff check . → All checks passed; skills check → 18 skills, 0 errors; app.migrate check → no drift
+dev DB: app.migrate → 0010_llm_gateway_attribution (head); verify_database.py → 16/16
+init-litellm-db.sh: run twice in a disposable PostgreSQL 18 container (idempotent) - NOT run on the host server
+docker compose config: default (no profile) and --profile gateway --profile mock-provider both valid;
+  per-service secret audit: provider key only in litellm; api only the two agent keys; migrate none
+load_test.py 10/25/50/100 concurrent tasks (mock, 800 ms) → docs/infrastructure/llm-load-testing.md
+```
+First full run: 7 failures. Two `test_postgres.py` concurrency tests failed because the new per-agent claim cap left workers idle when only one agent had work; claiming is now work-conserving. Five `test_skills.py` tests asserted the old `1.0.0` versions and `model_tier`; they were updated for the 1.1.0 skills.
+**Not run:** any call to the live Anthropic API (no key; `tests/gateway/test_live_smoke.py` needs `LITELLM_LIVE_SMOKE=I_APPROVE_SPEND`), `verify_models.py` against the account, and `docker compose --profile gateway up` against the host PostgreSQL (needs the `litellm_gateway` DB, which needs superuser credentials).
+
 ## Usage API run: 03-Dec-2026
 `ruff check .` clean; `pytest -q` 136 passed (292 s) on the local PostgreSQL test database, including the 4 new `tests/test_usage.py` tests.
 

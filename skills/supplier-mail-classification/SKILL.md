@@ -1,7 +1,7 @@
 ---
 id: SKL-PR-03
 name: supplier-mail-classification
-version: 1.0.0
+version: 1.1.0
 description: Labels each inbound mail to the purchase mailbox (quotation, revised_quotation, regret, query, po_confirmation, eta_update, invoice, other) so it reaches quote extraction, PO tracking, Finance or a person.
 kind: instruction
 agents: [AG-04]
@@ -10,7 +10,11 @@ owner: Tech lead
 bindings:
   - capability: PRC.MONITOR_MAIL
     purpose: procurement.classify_mail
-model_tier: fast
+model_alias: fast-model
+allowed_model_aliases: [fast-model, standard-model]
+fallback_aliases: [standard-model]
+max_output_tokens: 1024
+max_duration_s: 60
 output_model: app.agents.procurement.extraction:SupplierClassification
 output_schema: schemas/supplier-classification.schema.json
 eval:

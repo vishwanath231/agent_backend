@@ -118,9 +118,9 @@ def create_app() -> FastAPI:
                              "errors": [{"loc": e["loc"], "msg": e["msg"]} for e in exc.errors()], "trace_id": trace_id_var.get()},
                             status_code=422, media_type="application/problem+json")
 
-    from app.api import approvals, auth, platform, procurement, sales, skills, usage
+    from app.api import approvals, auth, llm, platform, procurement, sales, skills, usage
 
-    for r in (auth.router, sales.router, procurement.router, approvals.router, platform.router, skills.router, usage.router):
+    for r in (auth.router, sales.router, procurement.router, approvals.router, platform.router, skills.router, usage.router, llm.router):
         app.include_router(r)
 
     @app.get("/healthz")
@@ -147,7 +147,35 @@ def create_app() -> FastAPI:
         lines += [f"app_queue_depth {m['queue_depth']}", f"app_queue_oldest_age_seconds {m['queue_oldest_age_s']}",
                   f"app_approvals_pending {m['approvals_pending']}", f"app_llm_cost_inr {m['llm_cost_inr']}",
                   f"app_tool_errors_total {m['tool_errors']}", f"app_events_dead_letter {m['events_dead_letter']}"]
+        lines += _llm_metric_lines()
         return "\n".join(lines) + "\n"
+
+    def _llm_metric_lines() -> list[str]:
+        """Model calls by agent/alias/model/status and failures by category (labels only; never prompt content)."""
+        from sqlalchemy import func, select
+
+        from app.db import SessionLocal
+        from app.models.platform import AgentRun
+        from app.platform.llm_client import admission
+
+        def esc(v) -> str:
+            return str(v or "none").replace("\\", "").replace('"', "")
+
+        out = []
+        with SessionLocal() as db:
+            q = (select(AgentRun.agent_id, AgentRun.model_alias, AgentRun.model, AgentRun.status, func.count(AgentRun.id),
+                        func.coalesce(func.sum(AgentRun.input_tokens), 0), func.coalesce(func.sum(AgentRun.output_tokens), 0),
+                        func.coalesce(func.sum(AgentRun.retries), 0))
+                 .group_by(AgentRun.agent_id, AgentRun.model_alias, AgentRun.model, AgentRun.status))
+            for a, al, mo, st, n, ti, to, rt in db.execute(q):
+                lab = f'agent="{esc(a)}",alias="{esc(al)}",model="{esc(mo)}",status="{esc(st)}"'
+                out += [f"app_llm_calls_total{{{lab}}} {n}", f"app_llm_input_tokens_total{{{lab}}} {ti}",
+                        f"app_llm_output_tokens_total{{{lab}}} {to}", f"app_llm_retries_total{{{lab}}} {rt}"]
+            q2 = (select(AgentRun.agent_id, AgentRun.error_category, func.count(AgentRun.id))
+                  .where(AgentRun.error_category.is_not(None)).group_by(AgentRun.agent_id, AgentRun.error_category))
+            out += [f'app_llm_errors_total{{agent="{esc(a)}",category="{esc(c)}"}} {n}' for a, c, n in db.execute(q2)]
+        out += [f'app_llm_in_flight{{agent="{esc(a)}"}} {n}' for a, n in admission.in_flight.items()]
+        return out
 
     # The React console is a separate service (agent-frontend repository). It serves the UI and reverse-proxies
     # /api to this API, so browsers stay same-origin (session cookie + CSRF header work without third-party cookies).

@@ -1,7 +1,7 @@
 ---
 id: SKL-PR-02
 name: supplier-quote-extraction
-version: 1.0.0
+version: 1.1.0
 description: Maps a supplier quotation (email body, PDF text or Excel cells) to the QuoteExtraction schema with a locator for every value; code then grounds, foots and computes landed cost.
 kind: instruction
 agents: [AG-04]
@@ -10,7 +10,13 @@ owner: Tech lead + eval run
 bindings:
   - capability: PRC.EXTRACT_QUOTE
     purpose: procurement.extract_quote
-model_tier: strong
+model_alias: standard-model
+allowed_model_aliases: [standard-model, reasoning-model]
+escalation:
+  to: reasoning-model
+  below_confidence: 0.5
+max_output_tokens: 8000
+max_duration_s: 180
 output_model: app.agents.procurement.extraction:QuoteExtraction
 output_schema: schemas/quote-extraction.schema.json
 prompt_examples: examples/fewshots.md
