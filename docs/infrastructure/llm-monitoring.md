@@ -21,16 +21,16 @@ Nothing here contains prompt or response text. See [llm-security.md](llm-securit
 
 | Condition | Meaning | Action |
 |---|---|---|
-| `/api/v1/llm/gateway` → `health.status != ok` for 2 minutes | gateway or its DB down; all model calls fail, tasks wait | check `litellm` and `litellm_gateway` DB |
+| `/api/v1/llm/gateway` → `health.status != ok` for 2 minutes | gateway or its DB down; all model calls fail, tasks wait | check the `run-local.sh` process and PostgreSQL (schema `litellm`, role `litellm_gateway`) |
 | `rate(app_llm_errors_total{category="rate_limited"}[10m]) > 0` sustained | a gateway or provider limit is reached | compare with the Console limits; raise the shares or slow intake |
 | `app_llm_errors_total{category="backpressure"}` rising | the app is queueing on its own admission cap | expected under bursts; persistent means the cap or processes need sizing |
-| `category="auth"` or `"model_not_allowed"` > 0 | a key expired, was rotated incompletely, or the configuration has drifted | `litellm-provision --check` |
+| `category="auth"` or `"model_not_allowed"` > 0 | a key expired, was rotated incompletely, or the configuration has drifted | `./provision-keys.sh --check` |
 | `category="budget_exceeded"` > 0 | a daily budget was hit | review usage; raise the budget deliberately |
 | `app_queue_oldest_age_seconds` > 900 | tasks are waiting (gateway down, limits or a paused agent) | check the three above |
 | p95 latency (`/stats`) > 2× baseline | provider slowness | check Anthropic status |
 | Daily cost > 80% of a budget | approaching the cap | — |
 
-A Prometheus scrape example for both `/metrics` endpoints (internal network only, using the admin-ops key for LiteLLM) is in `../litellm-gateway/monitoring/prometheus.yml`.
+A Prometheus scrape example for both `/metrics` endpoints (loopback only, using the admin-ops key for LiteLLM) is in `../litellm-gateway/monitoring/prometheus.yml`.
 
 ## Logs
 - **LiteLLM** writes JSON logs (`JSON_LOGS=True`, level from `LITELLM_LOG_LEVEL`). Message logging is off.

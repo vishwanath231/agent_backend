@@ -22,24 +22,32 @@ Under Anthropic's commercial terms, API inputs and outputs are not used for mode
 
 | Secret | Held by | Never in |
 |---|---|---|
-| `ANTHROPIC_API_KEY` / `ANTHROPIC_FOUNDRY_API_KEY` | `litellm` container only. The start script keeps only the resolved key in the process environment. | app, frontend, logs, `migrate`, `litellm-provision`, DB. Production start-up of the app refuses either key. |
-| `LITELLM_MASTER_KEY` | `litellm`, `litellm-provision`, infrastructure admins | app (`api` gets it empty), any agent credential (the provisioner refuses an agent key equal to it) |
+| `ANTHROPIC_API_KEY` / `ANTHROPIC_FOUNDRY_API_KEY` | the gateway process only (`../litellm-gateway/.env`). `resolve-env.sh` keeps only the resolved key in the process environment. | app, frontend, logs, `migrate`, `provision-keys.sh`, DB. Production start-up of the app refuses either key. |
+| `LITELLM_MASTER_KEY` | the gateway process, `provision-keys.sh`, infrastructure admins | app (`api` gets it empty), any agent credential (the provisioner refuses an agent key equal to it) |
 | Agent virtual keys (sales, procurement) | `api` (each process uses one per agent) | frontend, API responses (`/api/v1/llm/gateway` shows only `configured: true/false`), logs (`redact()`) |
 | Dev / eval keys | developers / `skill_eval --yes` | the runtime `api` service |
 | Admin-ops key | monitoring | it can call no model and no key/team/user/config route (`allowed_routes`) |
-| `LITELLM_DB_PASSWORD`, `LITELLM_REDIS_PASSWORD` | `litellm`, `litellm-redis` | app |
+| `LITELLM_DB_PASSWORD` (role `litellm_gateway`) | the gateway process (inside its DB URL only; `run-local.sh` unsets the variable) | app |
 
 - Keys come only from the environment (`.env`, never committed). `generate_secrets.py` creates them with `secrets.token_urlsafe` and never prints them.
 - The provisioner identifies keys by SHA-256 token and never logs values.
-- `compose config` was audited service by service (see the implementation report): every secret reaches only the containers in the table above.
+- The app's `.env` holds no gateway secret except its agent keys; `generate_secrets.py --backend-env` copies nothing else.
 
 ## Network
-- `llm-internal` is a Docker `internal: true` network, with no route out. Only `api`, `litellm`, `litellm-redis`, `litellm-provision` and (optionally) `mock-anthropic` are on it.
-- `litellm` alone is also on `llm-egress`, for Anthropic and the host PostgreSQL.
-- **No published ports** for LiteLLM or Redis. For host-side administration, add `127.0.0.1:4000:4000` in an override file, and never `0.0.0.0`.
-- The **frontend cannot reach LiteLLM.** It proxies only `/api`, `/healthz` and `/readyz` to the API, and it is not on `llm-internal`. The app's `LITELLM_BASE_URL` must not be `api.anthropic.com` (start-up check).
+- The gateway runs natively on the host and listens on **`127.0.0.1:4000` only** (`LITELLM_HOST`). It is not published on any interface, and never on `0.0.0.0`.
+- The **frontend cannot reach LiteLLM.** It proxies only `/api`, `/healthz` and `/readyz` to the API. The app's `LITELLM_BASE_URL` must not be `api.anthropic.com` (start-up check).
 - LiteLLM's admin UI is disabled (`DISABLE_ADMIN_UI=True`); usage is shown in the app's console instead.
-- **Production:** put an egress allowlist on `llm-egress` (`api.anthropic.com:443` plus the PostgreSQL host), and use TLS to PostgreSQL if it is not local.
+- Outbound connections: only the configured upstream (Foundry or Anthropic) and the local PostgreSQL. **Production:** add a host firewall egress rule for these, and use TLS to PostgreSQL if it is not local.
+
+## Database isolation (one database for app and gateway)
+- The gateway connects as role `litellm_gateway`: no superuser, createdb or createrole; connection limit 20.
+  - It owns schema `litellm` in `manufacturing_agents`, and its `search_path` is `litellm`.
+  - It holds no privilege on the nine business schemas. `init-litellm-db.sh` revokes any that exist.
+- `PUBLIC` has no access to schema `litellm`, so `agents_app`, `agents_migrator` and `agents_readonly` cannot read the gateway's keys or spend logs.
+- Verified:
+  - LiteLLM put all 122 of its tables in the named schema and none in `public`;
+  - the harness init proves that `litellm_gateway` can create in `litellm` but cannot read `sales`.
+- Trade-off of the shared database: a database restore, or a server outage, affects app and gateway together. Back up `manufacturing_agents` as a whole.
 
 ## Authorisation
 - Every request needs a virtual key. Unknown keys get 401 and disallowed aliases get 403 (verified), before anything reaches the provider.
@@ -65,6 +73,6 @@ Under Anthropic's commercial terms, API inputs and outputs are not used for mode
 - Model output is schema-validated and every number is grounded in the source.
 
 ## Supply chain
-- The LiteLLM and Redis images are pinned by **digest**.
+- LiteLLM is pinned to `1.112.1` (pip); the test-harness image is pinned by **digest**.
 - LiteLLM v1.112.1 includes the fixes for every GitHub security advisory published for LiteLLM up to selection (all fixed in 1.111.0 or later). Re-check advisories before each upgrade.
-- Telemetry is off: `LITELLM_TELEMETRY=False`.
+- Telemetry is off (`LITELLM_TELEMETRY=False`), and the model price map comes from the installed package (`LITELLM_LOCAL_MODEL_COST_MAP=True`): the gateway makes no outbound call except to the configured upstream.

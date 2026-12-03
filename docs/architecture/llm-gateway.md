@@ -19,21 +19,24 @@ Related: [model-routing.md](model-routing.md), [../infrastructure/litellm-setup.
 browser ──/api──▶ agent-frontend (nginx) ──▶ api (FastAPI + workers)
                                                │  Authorization: Bearer <agent virtual key>
                                                │  model = fast-model | standard-model | reasoning-model
-                                               ▼   (internal network llm-internal, no published port)
-                                            litellm  ──▶ Redis (rate-limit counters, internal only)
-                                               │     ──▶ PostgreSQL database litellm_gateway (keys, spend logs)
-                                               │  x-api-key: <ANTHROPIC_API_KEY>  (only this container has it)
+                                               ▼   http://127.0.0.1:4000 (loopback only, never public)
+                                            litellm  (ONE native process, 1 worker: rate-limit counters in memory)
+                                               │     ──▶ PostgreSQL manufacturing_agents, schema litellm only
+                                               │         (role litellm_gateway: keys, spend logs; no business schemas)
+                                               │  x-api-key: <provider key>  (only this process has it)
                                                ▼
               api.anthropic.com  or  <resource>.services.ai.azure.com/anthropic  (LLM_UPSTREAM=anthropic|foundry)
                                      (external: data leaves the premises here)
 ```
 
-- The **browser never talks to LiteLLM.** The frontend proxies only `/api`, `/healthz` and `/readyz`; LiteLLM has no published port and sits on a network the frontend is not attached to.
-- The **app** holds only `LITELLM_SALES_API_KEY` and `LITELLM_PROCUREMENT_API_KEY`. It never holds the provider key or the master key: `migrate` and `api` get those as empty strings in compose, and production start-up refuses an `ANTHROPIC_API_KEY` in the app's environment.
-- **LiteLLM** holds `ANTHROPIC_API_KEY`, the master key, its own DB and Redis passwords. It starts through `scripts/start-litellm.sh`, which refuses to run with any of them empty; an empty master key would disable authentication.
-- **Redis** (`litellm-redis`) is dedicated to the gateway: password, no persistence, no published port. It holds rate-limit counters only; response caching is off.
-- **PostgreSQL:** a dedicated database `litellm_gateway`, owned by a dedicated role `litellm_gateway`, on the existing server. It is created by `../litellm-gateway/scripts/init-litellm-db.sh`, which is idempotent and never drops anything. The app roles have no access to it, and LiteLLM cannot see the app database.
-- **Image:** `ghcr.io/berriai/litellm:v1.112.1` pinned by digest. Redis is `redis:8.4-alpine`, also pinned by digest.
+- The **browser never talks to LiteLLM.** The frontend proxies only `/api`, `/healthz` and `/readyz`. LiteLLM listens on the loopback interface only.
+- The **app** holds only `LITELLM_SALES_API_KEY` and `LITELLM_PROCUREMENT_API_KEY`. It never holds the provider key or the master key: `migrate` and `api` get those as empty strings in compose, and production start-up refuses an `ANTHROPIC_API_KEY` or `ANTHROPIC_FOUNDRY_API_KEY` in the app's environment.
+- **LiteLLM** runs **without Docker**, from `../litellm-gateway/.venv`, started by `run-local.sh`. It holds the provider key, the master key and its DB password. `scripts/resolve-env.sh` refuses to start with any of them empty, because an empty master key would disable authentication.
+- **One database, no Redis** (user decision, 03-Dec-2026):
+  - The gateway's tables live in schema `litellm` of `manufacturing_agents`. That schema is owned by role `litellm_gateway`, which has no rights on the nine business schemas, and `PUBLIC` (so also the app roles) has no access to `litellm`.
+  - The role and schema are created by `../litellm-gateway/scripts/init-litellm-db.sh`, which is idempotent and never drops anything. Alembic and `verify_database.py` ignore the schema.
+  - Without Redis, **exactly one** gateway process may run. Its in-memory rate-limit counters are exact but reset on restart. Response caching is off.
+- **Version:** LiteLLM `1.112.1` (pip, pinned). The Docker test harness pins the same version's image by digest.
 
 ## Request path in the app
 

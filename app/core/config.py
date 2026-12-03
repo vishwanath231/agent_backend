@@ -69,7 +69,7 @@ class Settings(BaseSettings):
     # failure is an error, never a silent switch to another route.
     llm_mode: str = ""  # mock | gateway ("" = derived from the deprecated LLM_PROVIDER, see _check_llm)
     llm_provider: str = ""  # DEPRECATED: fixture -> LLM_MODE=mock; anthropic/foundry are refused (use the gateway)
-    litellm_base_url: str = "http://litellm:4000"
+    litellm_base_url: str = "http://127.0.0.1:4000"
     litellm_sales_api_key: SecretStr = SecretStr("")        # AG-02 virtual key
     litellm_procurement_api_key: SecretStr = SecretStr("")  # AG-04 virtual key
     litellm_eval_api_key: SecretStr = SecretStr("")         # skill_eval --yes
@@ -145,7 +145,7 @@ def _check_llm(s: Settings) -> None:
     if s.llm_mode != "gateway":
         return
     if not s.litellm_base_url.startswith(("http://", "https://")):
-        raise RuntimeError("LLM_MODE=gateway needs LITELLM_BASE_URL (e.g. http://litellm:4000)")
+        raise RuntimeError("LLM_MODE=gateway needs LITELLM_BASE_URL (e.g. http://127.0.0.1:4000)")
     if "api.anthropic.com" in s.litellm_base_url:
         raise RuntimeError("LITELLM_BASE_URL points at Anthropic directly; it must be the internal LiteLLM gateway")
     missing = [n for n, v in (("LITELLM_SALES_API_KEY", s.litellm_sales_api_key), ("LITELLM_PROCUREMENT_API_KEY", s.litellm_procurement_api_key))

@@ -14,15 +14,20 @@ Extra keys and processes only divide the same quota more finely. `config.yaml` t
 | Layer | Where | Enforces | Exact? |
 |---|---|---|---|
 | Anthropic account | Anthropic | RPM / ITPM / OTPM per model class | yes (the provider answers 429) |
-| Gateway team `team-anthropic-primary` | LiteLLM + Redis | `LLM_PROVIDER_RPM_LIMIT`, `LLM_PROVIDER_TPM_LIMIT`, daily USD budget, all keys together | **approximate** (see below) |
-| Gateway key per agent | LiteLLM + Redis | rpm, tpm, `max_parallel_requests`, `reasoning-model` rpm, daily USD budget, allowed aliases | **approximate** for rate limits; aliases and budget are exact |
+| Gateway team `team-anthropic-primary` | LiteLLM (one process, in-memory counters) | `LLM_PROVIDER_RPM_LIMIT`, `LLM_PROVIDER_TPM_LIMIT`, daily USD budget, all keys together | exact while the process runs (counters reset on restart); team level not separately measured |
+| Gateway key per agent | LiteLLM (one process, in-memory counters) | rpm, tpm, `max_parallel_requests`, `reasoning-model` rpm, daily USD budget, allowed aliases | **exact** (measured, see below); rate counters reset on restart |
 | App admission | `llm_client._Admission` | `LLM_MAX_CONCURRENCY_PER_AGENT` in-flight calls per agent per process; waits `LLM_ADMISSION_WAIT_S`, then back-pressure | exact per process |
 | App task fairness | `runtime._claim` | an agent at `WORKER_MAX_INFLIGHT_PER_AGENT` running tasks yields workers to the other agent (work-conserving) | soft |
 | App daily budget | `llm._budget_inr` | `LLM_DAILY_BUDGET_INR` (and the per-agent policy) from recorded costs | exact |
 
-- **Measured on v1.112.1 with 2 workers:** a team rpm of 3 let 6 of 8 calls through; a key `max_parallel_requests=2` let 4 of 6 concurrent calls through. The gateway's limits are a safety net against runaway usage, not a precise shaper.
+- **Measured on v1.112.1, one worker, no Redis (03-Dec-2026, harness, mock upstream):**
+  - a key `rpm_limit=3` let exactly 3 of 8 calls through;
+  - a key `max_parallel_requests=2` let exactly 2 of 6 concurrent calls through.
+- The earlier layout (2 workers sharing Redis) let 6 of 8 and 4 of 6 through. That is why the gateway now runs as **exactly one** process with one worker.
+- A restart resets the per-minute counters: at most one extra minute's quota right after a restart. Spend and budgets are stored in the database and survive restarts.
+- A second gateway process would double every limit. Never run one.
 - The precise control is the app's admission semaphore.
-  - Several API processes multiply that per-process cap. With P processes, set `LLM_MAX_CONCURRENCY_PER_AGENT` to about (key parallel limit ÷ P).
+  - Several **API** processes (not the gateway) multiply that per-process cap. With P processes, set `LLM_MAX_CONCURRENCY_PER_AGENT` to about (key parallel limit ÷ P).
 
 ## Fairness between AG-02 and AG-04
 - Each agent key gets a **share** of the team limit: defaults 16 + 16 rpm of 40, and 24k + 24k tpm of 60k. Neither agent can consume the whole account, while together they can use most of it.
@@ -36,7 +41,7 @@ Extra keys and processes only divide the same quota more finely. `config.yaml` t
 4. `max_parallel_requests` per key is roughly `rpm × average call seconds ÷ 60`, rounded up.
    - Example: 16 rpm × 8 s ÷ 60 ≈ 2.1, so the default of 4 leaves room for bursts.
 5. Budgets: `LLM_GATEWAY_DAILY_BUDGET_USD` (all agents), per-agent `LLM_*_DAILY_BUDGET_USD`, and the app's `LLM_DAILY_BUDGET_INR`. The stricter one applies first.
-6. Apply them in `../litellm-gateway` with `docker compose run --rm litellm-provision`. Changing `.env` alone is not enough.
+6. Apply them in `../litellm-gateway` with `./provision-keys.sh` (the gateway must be running). Changing `.env` alone is not enough.
 
 **Defaults are deliberately small**, and they are not derived from a real account; no key was available. Treat them as placeholders until step 1 is done.
 
