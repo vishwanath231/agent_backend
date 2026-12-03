@@ -400,6 +400,27 @@ class JobLock(Base):
     last_detail: Mapped[str | None] = mapped_column(Text)
 
 
+class MailConnection(Base, Audited):
+    """A connected external mailbox (PROPOSED, B-04). One row per provider. Tokens are Fernet-encrypted with a key
+    derived from the provider client secret; the access token is never stored. The OAuth state is single use."""
+    __tablename__ = "mail_connections"
+    __table_args__ = (CheckConstraint("status IN ('pending', 'connected', 'error', 'disconnected')", name="status"),)
+    provider: Mapped[str] = mapped_column(String(20), primary_key=True)  # outlook
+    status: Mapped[str] = mapped_column(String(20), default="disconnected")
+    account_email: Mapped[str | None] = mapped_column(String(200))
+    refresh_token_enc: Mapped[str | None] = mapped_column(Text)
+    folder_id: Mapped[str | None] = mapped_column(String(300))
+    delta_link: Mapped[str | None] = mapped_column(Text)
+    connected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    connected_by: Mapped[str | None] = mapped_column(String(32))
+    last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(Text)
+    oauth_state_hash: Mapped[str | None] = mapped_column(String(64))
+    oauth_verifier_enc: Mapped[str | None] = mapped_column(Text)
+    oauth_user_id: Mapped[str | None] = mapped_column(String(32))
+    oauth_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class MailMessage(Base, Audited):
     __tablename__ = "mail_messages"
     id: Mapped[str] = mapped_column(String(40), primary_key=True)

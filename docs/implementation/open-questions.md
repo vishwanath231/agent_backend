@@ -34,6 +34,23 @@ New questions raised during the build (PROPOSED answers in `conflicts-and-gaps.m
 - **Not available:** cache-token and per-user attribution, because `agent_runs` does not record them.
 - **Owner to confirm:** who may see AI spend, and whether the estimate basis is acceptable. Owners: management, IT.
 
+**PROPOSED (03-Dec-2026): Outlook mailbox through Microsoft Graph (B-04, DP-03, OQ-04/OQ-31).** One mailbox, connected by
+an administrator with delegated OAuth (authorization code + PKCE; personal accounts use tenant `consumers`). Code:
+`app/platform/outlook.py`, `app/api/mail_connections.py`, table `integration.mail_connections` (migration 0011), JOB-01.
+- **Inbound:** JOB-01 reads `OUTLOOK_MAIL_FOLDER` with a Graph delta query and ingests each message's MIME through the
+  existing path (`parse_eml` -> `ingest`, untrusted). Only mail received after connecting is ingested. Replies are filed
+  in the mailbox of the thread they answer; new conversations go to `OUTLOOK_INBOUND_MAILBOX`.
+- **Outbound:** only through `execution.py` -> `mail.send`, and only when `MAIL_MODE=outlook` AND
+  `ALLOW_EXTERNAL_SEND=true`. Draft, then send, so replies keep their thread. A failed final send is `SEND_UNCERTAIN`
+  and is not retried automatically.
+- **New safety rule (all real adapters, SMTP included):** `MAIL_ALLOWED_RECIPIENTS`. Outside production an empty list
+  refuses every real send.
+- **Secrets:** the refresh token is Fernet-encrypted with a key derived from `OUTLOOK_CLIENT_SECRET`; access tokens are
+  memory only; the OAuth state is single use (10 min) and stored hashed. `OUTLOOK_EMAIL` pins the account.
+- **Limits:** one mailbox for both sales and purchase; attachments up to 3 MB on send (no upload sessions); polling,
+  not webhooks. **Owners to confirm:** which mailboxes to watch in production (OQ-04), and whether a single shared
+  mailbox is acceptable for review (OQ-31). Owners: IT, sales head, purchase manager.
+
 **PROPOSED (03-Dec-2026): LiteLLM gateway limits, budgets and routing (ADR-016).**
 - **Limits:** the gateway's rate limits and budgets in `../litellm-gateway/keys.yaml` are placeholders:
   - team 40 rpm / 60k tpm / USD 25 per day;

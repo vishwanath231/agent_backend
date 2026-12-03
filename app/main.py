@@ -118,9 +118,10 @@ def create_app() -> FastAPI:
                              "errors": [{"loc": e["loc"], "msg": e["msg"]} for e in exc.errors()], "trace_id": trace_id_var.get()},
                             status_code=422, media_type="application/problem+json")
 
-    from app.api import approvals, auth, llm, platform, procurement, sales, skills, usage
+    from app.api import approvals, auth, llm, mail_connections, platform, procurement, sales, skills, usage
 
-    for r in (auth.router, sales.router, procurement.router, approvals.router, platform.router, skills.router, usage.router, llm.router):
+    for r in (auth.router, sales.router, procurement.router, approvals.router, platform.router, skills.router, usage.router, llm.router,
+              mail_connections.router, mail_connections.callback_router):
         app.include_router(r)
 
     @app.get("/healthz")

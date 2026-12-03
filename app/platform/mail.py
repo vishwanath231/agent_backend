@@ -1,7 +1,8 @@
-"""Mail integration (INT-MAIL). One ingest path for simulator, .eml upload and (future) Gmail.
+"""Mail integration (INT-MAIL). One ingest path for simulator, .eml upload and the Outlook mailbox (platform/outlook.py).
 
-Outbound: the default 'simulator' adapter writes to the in-app outbox only. The SMTP adapter
-is used only when MAIL_MODE=smtp AND ALLOW_EXTERNAL_SEND=true (explicit opt-in).
+Outbound: the default 'simulator' adapter writes to the in-app outbox only. A real adapter is used only with an explicit
+opt-in: MAIL_MODE=smtp (or outlook) AND ALLOW_EXTERNAL_SEND=true. A real send must also pass MAIL_ALLOWED_RECIPIENTS;
+outside production an empty allow-list refuses every real send. There is never a silent fallback to another adapter.
 """
 from __future__ import annotations
 
@@ -159,11 +160,42 @@ def _send_smtp(out: OutboundMail) -> str:
     return pmid
 
 
+def outbound_mode() -> str:
+    """The adapter an approved send will use: simulator unless a real adapter is explicitly opted in."""
+    s = get_settings()
+    if s.allow_external_send and s.mail_mode == "smtp" and s.smtp_host:
+        return "smtp"
+    if s.allow_external_send and s.mail_mode == "outlook" and s.outlook_enabled:
+        return "outlook"
+    return "simulator"
+
+
+def recipient_allowed(addr: str) -> bool:
+    """MAIL_ALLOWED_RECIPIENTS: exact addresses and/or "@domain" entries. Empty = nobody outside production."""
+    s = get_settings()
+    rules = [r.strip().lower() for r in s.mail_allowed_recipients.split(",") if r.strip()]
+    a = email.utils.parseaddr(addr or "")[1].strip().lower()
+    if not rules:
+        return s.app_env == "production"
+    return bool(a) and any(a == r or (r.startswith("@") and a.endswith(r)) for r in rules)
+
+
 def send(db: Session, out: OutboundMail) -> tuple[MailMessage, str]:
     """TL-PL-04 mail.send - call ONLY from app.platform.execution."""
     s = get_settings()
-    mode = "smtp" if (s.mail_mode == "smtp" and s.allow_external_send and s.smtp_host) else "simulator"
-    pmid = _send_smtp(out) if mode == "smtp" else _send_simulator(db, out)
+    mode = outbound_mode()
+    from_addr = s.smtp_from_sales if out.mailbox == "sales" else s.smtp_from_purchase
+    if mode != "simulator" and not recipient_allowed(out.to):
+        raise ToolError(f"real send to {out.to} refused: recipient not in MAIL_ALLOWED_RECIPIENTS", code="RECIPIENT_NOT_ALLOWED",
+                        status=403, extra={"retryable": False})
+    if mode == "smtp":
+        pmid = _send_smtp(out)
+    elif mode == "outlook":
+        from app.platform import outlook
+
+        pmid, from_addr = outlook.send(db, out)
+    else:
+        pmid = _send_simulator(db, out)
     thread = db.get(ConversationThread, out.thread_id) if out.thread_id else None
     if thread is None:
         thread = ConversationThread(id=next_id(db, "THR"), mailbox=out.mailbox, subject=normalise_subject(out.subject),
@@ -171,7 +203,7 @@ def send(db: Session, out: OutboundMail) -> tuple[MailMessage, str]:
         db.add(thread)
         db.flush()
     msg = MailMessage(id=next_id(db, "MSG"), provider_message_id=pmid, mailbox=out.mailbox, direction="out",
-                      thread_id=thread.id, in_reply_to=out.in_reply_to, from_addr=(s.smtp_from_sales if out.mailbox == "sales" else s.smtp_from_purchase),
+                      thread_id=thread.id, in_reply_to=out.in_reply_to, from_addr=from_addr.lower(),
                       to_addrs=[out.to.lower()], subject=out.subject, body_text=out.body, received_at=now(),
                       source=mode, processed=True)
     db.add(msg)

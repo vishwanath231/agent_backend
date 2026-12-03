@@ -32,8 +32,8 @@ A task's `input` is a JSON object. Its `result` is the envelope `{task_id, agent
 ## External adapters
 | Adapter | Mode now | Live contract (to build) |
 |---|---|---|
-| Mail inbound | Simulator API and .eml upload | IMAP/Graph/Gmail with least-privilege OAuth (DP-03) |
-| Mail outbound | Simulator outbox; SMTP if `MAIL_MODE=smtp` and `ALLOW_EXTERNAL_SEND=true` | Same provider as inbound; thread headers preserved |
+| Mail inbound | Simulator API and .eml upload; Outlook through Microsoft Graph when connected (PROPOSED, JOB-01, `platform/outlook.py`) | IMAP/Gmail with least-privilege OAuth (DP-03) |
+| Mail outbound | Simulator outbox; SMTP or Outlook (Graph) if `MAIL_MODE=smtp\|outlook` and `ALLOW_EXTERNAL_SEND=true`, only to `MAIL_ALLOWED_RECIPIENTS` | Same provider as inbound; thread headers preserved |
 | ERP | Fixture (`SIM-ERP-*` reference) | PO create, GRN, stock, BOM, purchase history (DP-02) |
 | CRM | None (app DB) | Opportunity sync (DP-01) |
 | LLM | Fixture, or Anthropic Messages API (`messages.parse`) | Model choice OQ-19; data residency OQ-18 |
