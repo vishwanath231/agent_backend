@@ -42,19 +42,30 @@ class Settings(BaseSettings):
     smtp_from_purchase: str = "purchase@company.example"
     erp_mode: str = "fixture"  # fixture | live (live adapter not implemented: DP-01/DP-02)
 
-    # LLM gateway. provider "fixture" = deterministic development extractor (no network);
-    # "anthropic" = Claude API (ANTHROPIC_API_KEY);
-    # "foundry"   = Claude on Microsoft Foundry (ANTHROPIC_FOUNDRY_API_KEY + ANTHROPIC_FOUNDRY_RESOURCE or _BASE_URL).
-    # On Foundry, LLM_MODEL_STRONG / LLM_MODEL_FAST are the deployment names.
-    llm_provider: str = "fixture"
+    # LLM access (docs/architecture/llm-gateway.md). Two modes, chosen explicitly:
+    #   mock    = deterministic fixture extractors, no network, no key (development, tests, demos)
+    #   gateway = Claude through the internal LiteLLM gateway, authenticated with the calling agent's VIRTUAL key.
+    # There is no direct-to-Anthropic path: the provider key lives only in the gateway container, and a gateway
+    # failure is an error, never a silent switch to another route.
+    llm_mode: str = ""  # mock | gateway ("" = derived from the deprecated LLM_PROVIDER, see _check_llm)
+    llm_provider: str = ""  # DEPRECATED: fixture -> LLM_MODE=mock; anthropic/foundry are refused (use the gateway)
+    litellm_base_url: str = "http://litellm:4000"
+    litellm_sales_api_key: SecretStr = SecretStr("")        # AG-02 virtual key
+    litellm_procurement_api_key: SecretStr = SecretStr("")  # AG-04 virtual key
+    litellm_eval_api_key: SecretStr = SecretStr("")         # skill_eval --yes
+    litellm_dev_api_key: SecretStr = SecretStr("")          # developer smoke tests
+    llm_request_timeout_seconds: float = 120.0  # per HTTP attempt; the gateway's own upstream timeout is 110 s
+    llm_max_retries: int = 2                    # in-call retries of transient failures (the ONLY retrying layer below the task)
+    llm_retry_max_wait_s: float = 30.0          # a longer retry-after is handed to the task queue instead of sleeping
+    llm_max_concurrency_per_agent: int = 4      # concurrent model calls per agent per process (admission control)
+    llm_admission_wait_s: float = 20.0          # wait for a slot, then back-pressure (task retried later)
+    llm_fallback_enabled: bool = True           # only fallbacks a skill declares, and only to a stronger alias
+    llm_escalation_enabled: bool = False        # low-confidence escalation to reasoning-model (off until evaluated)
+    usd_inr_rate: float = 84.0                  # converts the gateway's USD cost to INR for the budget cap
+    llm_daily_budget_inr: float = 2000.0
+    # Present only to detect a provider key handed to the APPLICATION by mistake (refused in production).
     anthropic_api_key: SecretStr = SecretStr("")
     anthropic_foundry_api_key: SecretStr = SecretStr("")
-    anthropic_foundry_resource: str = ""  # e.g. "my-resource" -> https://my-resource.services.ai.azure.com/anthropic/
-    anthropic_foundry_base_url: str = ""  # alternative to the resource name (mutually exclusive)
-    llm_model_strong: str = "claude-opus-5-5"
-    llm_model_fast: str = "claude-haiku-5-5"
-    llm_daily_budget_inr: float = 2000.0
-    llm_timeout_s: float = 60.0
 
     # Runtime business skills (SKL-*): provider-independent SKILL.md folders loaded by app/platform/skills.py.
     skills_dir: Path = BACKEND_DIR / "skills"
@@ -63,6 +74,9 @@ class Settings(BaseSettings):
     run_workers: bool = True
     worker_count: int = 2
     worker_poll_s: float = 0.5
+    # Fairness: at most this many tasks of ONE agent in progress per claim decision (0 = worker_count - 1, min 1),
+    # so a procurement backlog always leaves a worker for sales and vice versa.
+    worker_max_inflight_per_agent: int = 0
     run_scheduler: bool = True
 
     # Security
@@ -82,20 +96,46 @@ class Settings(BaseSettings):
         return self.app_env in {"development", "test", "demo"}
 
 
-LLM_PROVIDERS = {"fixture", "anthropic", "foundry"}
+LLM_MODES = {"mock", "gateway"}
 
 
 def _check_llm(s: Settings) -> None:
-    """Fail at start-up, not on the first enquiry, when a real provider is selected without its settings."""
-    if s.llm_provider not in LLM_PROVIDERS:
-        raise RuntimeError(f"LLM_PROVIDER must be one of {sorted(LLM_PROVIDERS)}, got {s.llm_provider!r}")
-    if s.llm_provider == "anthropic" and not s.anthropic_api_key.get_secret_value():
-        raise RuntimeError("LLM_PROVIDER=anthropic needs ANTHROPIC_API_KEY")
-    if s.llm_provider == "foundry":
-        if not s.anthropic_foundry_api_key.get_secret_value():
-            raise RuntimeError("LLM_PROVIDER=foundry needs ANTHROPIC_FOUNDRY_API_KEY")
-        if bool(s.anthropic_foundry_resource) == bool(s.anthropic_foundry_base_url):
-            raise RuntimeError("LLM_PROVIDER=foundry needs exactly one of ANTHROPIC_FOUNDRY_RESOURCE or ANTHROPIC_FOUNDRY_BASE_URL")
+    """Resolve and validate the LLM mode at start-up (not on the first enquiry). Mutates s.llm_mode."""
+    legacy = s.llm_provider.strip().lower()
+    if not s.llm_mode:
+        if legacy in {"", "fixture"}:
+            s.llm_mode = "mock"
+        elif legacy in {"anthropic", "foundry"}:
+            raise RuntimeError(f"LLM_PROVIDER={legacy} (direct provider access) was removed: model requests go through the "
+                               "LiteLLM gateway. Set LLM_MODE=gateway, LITELLM_BASE_URL and the agent virtual keys "
+                               "(docs/infrastructure/litellm-setup.md), and move the provider key to the gateway.")
+        else:
+            raise RuntimeError(f"LLM_PROVIDER is deprecated; set LLM_MODE to one of {sorted(LLM_MODES)}")
+    if s.llm_mode not in LLM_MODES:
+        raise RuntimeError(f"LLM_MODE must be one of {sorted(LLM_MODES)}, got {s.llm_mode!r}")
+    if legacy in {"anthropic", "foundry"}:
+        raise RuntimeError(f"LLM_PROVIDER={legacy} conflicts with LLM_MODE={s.llm_mode}; remove LLM_PROVIDER")
+    for name, v in (("LLM_REQUEST_TIMEOUT_SECONDS", s.llm_request_timeout_seconds), ("LLM_ADMISSION_WAIT_S", s.llm_admission_wait_s)):
+        if v <= 0:
+            raise RuntimeError(f"{name} must be positive")
+    if not 0 <= s.llm_max_retries <= 5:
+        raise RuntimeError("LLM_MAX_RETRIES must be between 0 and 5")
+    if s.llm_max_concurrency_per_agent < 1:
+        raise RuntimeError("LLM_MAX_CONCURRENCY_PER_AGENT must be at least 1")
+    if s.llm_mode != "gateway":
+        return
+    if not s.litellm_base_url.startswith(("http://", "https://")):
+        raise RuntimeError("LLM_MODE=gateway needs LITELLM_BASE_URL (e.g. http://litellm:4000)")
+    if "api.anthropic.com" in s.litellm_base_url:
+        raise RuntimeError("LITELLM_BASE_URL points at Anthropic directly; it must be the internal LiteLLM gateway")
+    missing = [n for n, v in (("LITELLM_SALES_API_KEY", s.litellm_sales_api_key), ("LITELLM_PROCUREMENT_API_KEY", s.litellm_procurement_api_key))
+               if not v.get_secret_value()]
+    if missing:
+        raise RuntimeError(f"LLM_MODE=gateway needs the agent virtual keys: {', '.join(missing)}")
+    if s.app_env == "production":
+        for name, v in (("ANTHROPIC_API_KEY", s.anthropic_api_key), ("ANTHROPIC_FOUNDRY_API_KEY", s.anthropic_foundry_api_key)):
+            if v.get_secret_value():
+                raise RuntimeError(f"{name} must not be set for the application: the provider key belongs to the gateway only")
 
 
 @lru_cache

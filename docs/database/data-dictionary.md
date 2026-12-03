@@ -17,6 +17,8 @@ Types are PostgreSQL types (`numeric` = exact decimal, `jsonb`, `timestamp with 
 | `ip` | varchar(64) | yes |  |
 | `revoked` | boolean | no |  |
 
+- index `ix_identity_user_sessions_user_id` (user_sessions.user_id)
+
 ### `identity.users`
 
 | Column | Type | Null | Key / reference |
@@ -58,9 +60,11 @@ Types are PostgreSQL types (`numeric` = exact decimal, `jsonb`, `timestamp with 
 | `as_of` | timestamp with time zone | no |  |
 | `data_mode` | varchar(10) | no |  |
 
+- check `ck_bom_lines_data_mode`: `data_mode IN ('live', 'simulated')`
 - check `ck_bom_lines_scrap_pct_range`: `scrap_pct >= 0 AND scrap_pct < 100`
 - check `ck_bom_lines_usage_positive`: `usage_per_unit > 0`
-- check `ck_bom_lines_data_mode`: `data_mode IN ('live', 'simulated')`
+- index `ix_master_data_bom_lines_component_item_id` (bom_lines.component_item_id)
+- index `ix_master_data_bom_lines_parent_item_id` (bom_lines.parent_item_id)
 
 ### `master_data.customer_contacts`
 
@@ -112,11 +116,11 @@ Types are PostgreSQL types (`numeric` = exact decimal, `jsonb`, `timestamp with 
 | `data_mode` | varchar(10) | no |  |
 
 - unique (source_system, external_ref)
-- check `ck_customers_outstanding_ar_non_negative`: `outstanding_ar >= 0`
 - check `ck_customers_gstin_format`: `gstin IS NULL OR gstin ~ '^[0-9]{2}[A-Z0-9]{13}$'`
+- check `ck_customers_outstanding_ar_non_negative`: `outstanding_ar >= 0`
 - check `ck_customers_data_mode`: `data_mode IN ('live', 'simulated')`
-- index `ix_master_data_customers_owner_user_id` (customers.owner_user_id)
 - index `ix_master_data_customers_domain` (customers.domain)
+- index `ix_master_data_customers_owner_user_id` (customers.owner_user_id)
 
 ### `master_data.fx_rates`
 
@@ -169,9 +173,9 @@ Types are PostgreSQL types (`numeric` = exact decimal, `jsonb`, `timestamp with 
 
 - unique (source_system, external_ref)
 - check `ck_items_item_type`: `item_type IN ('FG', 'RM', 'WIP')`
-- check `ck_items_data_mode`: `data_mode IN ('live', 'simulated')`
 - check `ck_items_make_or_buy`: `make_or_buy IN ('make', 'buy')`
 - check `ck_items_gst_pct_range`: `gst_pct >= 0 AND gst_pct <= 100`
+- check `ck_items_data_mode`: `data_mode IN ('live', 'simulated')`
 
 ### `master_data.material_shortages`
 
@@ -202,6 +206,7 @@ Types are PostgreSQL types (`numeric` = exact decimal, `jsonb`, `timestamp with 
 - check `ck_material_shortages_demand_status`: `demand_status IN ('provisional', 'confirmed', 'cancelled')`
 - check `ck_material_shortages_data_mode`: `data_mode IN ('live', 'simulated')`
 - check `ck_material_shortages_qty_non_negative`: `required_qty >= 0 AND available_qty >= 0 AND incoming_qty >= 0 AND shortage_qty >= 0`
+- index `ix_master_data_material_shortages_item_id` (material_shortages.item_id)
 
 ### `master_data.price_list`
 
@@ -225,9 +230,10 @@ Types are PostgreSQL types (`numeric` = exact decimal, `jsonb`, `timestamp with 
 | `data_mode` | varchar(10) | no |  |
 
 - check `ck_price_list_validity_range`: `valid_to IS NULL OR valid_to >= valid_from`
-- check `ck_price_list_currency_iso`: `currency ~ '^[A-Z]{3}$'`
-- check `ck_price_list_unit_price_non_negative`: `unit_price >= 0`
 - check `ck_price_list_data_mode`: `data_mode IN ('live', 'simulated')`
+- check `ck_price_list_unit_price_non_negative`: `unit_price >= 0`
+- check `ck_price_list_currency_iso`: `currency ~ '^[A-Z]{3}$'`
+- index `ix_master_data_price_list_item_id` (price_list.item_id)
 
 ### `master_data.purchase_history`
 
@@ -254,11 +260,12 @@ Types are PostgreSQL types (`numeric` = exact decimal, `jsonb`, `timestamp with 
 | `data_mode` | varchar(10) | no |  |
 
 - unique (po_ref, item_id)
-- check `ck_purchase_history_currency_iso`: `currency ~ '^[A-Z]{3}$'`
-- check `ck_purchase_history_unit_price_non_negative`: `unit_price >= 0`
 - check `ck_purchase_history_data_mode`: `data_mode IN ('live', 'simulated')`
 - check `ck_purchase_history_qty_positive`: `qty > 0`
+- check `ck_purchase_history_unit_price_non_negative`: `unit_price >= 0`
+- check `ck_purchase_history_currency_iso`: `currency ~ '^[A-Z]{3}$'`
 - index `ix_master_data_purchase_history_item_id` (purchase_history.item_id, po_date DESC)
+- index `ix_master_data_purchase_history_supplier_id` (purchase_history.supplier_id)
 
 ### `master_data.quality_incidents`
 
@@ -281,6 +288,7 @@ Types are PostgreSQL types (`numeric` = exact decimal, `jsonb`, `timestamp with 
 | `data_mode` | varchar(10) | no |  |
 
 - check `ck_quality_incidents_data_mode`: `data_mode IN ('live', 'simulated')`
+- index `ix_master_data_quality_incidents_supplier_id` (quality_incidents.supplier_id)
 
 ### `master_data.routings`
 
@@ -304,9 +312,9 @@ Types are PostgreSQL types (`numeric` = exact decimal, `jsonb`, `timestamp with 
 | `as_of` | timestamp with time zone | no |  |
 | `data_mode` | varchar(10) | no |  |
 
+- check `ck_routings_capacity_positive`: `capacity_per_day > 0`
 - check `ck_routings_data_mode`: `data_mode IN ('live', 'simulated')`
 - check `ck_routings_costs_non_negative`: `machine_cost_per_unit >= 0 AND labour_cost_per_unit >= 0 AND overhead_per_unit >= 0`
-- check `ck_routings_capacity_positive`: `capacity_per_day > 0`
 
 ### `master_data.stock_balances`
 
@@ -355,10 +363,11 @@ Types are PostgreSQL types (`numeric` = exact decimal, `jsonb`, `timestamp with 
 | `data_mode` | varchar(10) | no |  |
 
 - unique (supplier_id, item_id)
-- check `ck_supplier_items_data_mode`: `data_mode IN ('live', 'simulated')`
 - check `ck_supplier_items_lot_size_positive`: `lot_size IS NULL OR lot_size > 0`
-- check `ck_supplier_items_moq_positive`: `moq IS NULL OR moq > 0`
 - check `ck_supplier_items_lead_time_non_negative`: `lead_time_days IS NULL OR lead_time_days >= 0`
+- check `ck_supplier_items_moq_positive`: `moq IS NULL OR moq > 0`
+- check `ck_supplier_items_data_mode`: `data_mode IN ('live', 'simulated')`
+- index `ix_master_data_supplier_items_item_id` (supplier_items.item_id)
 
 ### `master_data.suppliers`
 
@@ -384,10 +393,10 @@ Types are PostgreSQL types (`numeric` = exact decimal, `jsonb`, `timestamp with 
 | `data_mode` | varchar(10) | no |  |
 
 - unique (source_system, external_ref)
-- check `ck_suppliers_advance_pct_range`: `advance_pct IS NULL OR (advance_pct >= 0 AND advance_pct <= 100)`
-- check `ck_suppliers_payment_terms_non_negative`: `payment_terms_days IS NULL OR payment_terms_days >= 0`
 - check `ck_suppliers_gstin_format`: `gstin IS NULL OR gstin ~ '^[0-9]{2}[A-Z0-9]{13}$'`
 - check `ck_suppliers_data_mode`: `data_mode IN ('live', 'simulated')`
+- check `ck_suppliers_advance_pct_range`: `advance_pct IS NULL OR (advance_pct >= 0 AND advance_pct <= 100)`
+- check `ck_suppliers_payment_terms_non_negative`: `payment_terms_days IS NULL OR payment_terms_days >= 0`
 - index `ix_master_data_suppliers_domain` (suppliers.domain)
 
 ## Schema `sales`
@@ -424,9 +433,9 @@ Types are PostgreSQL types (`numeric` = exact decimal, `jsonb`, `timestamp with 
 | `updated_by` | varchar(64) | yes |  |
 | `row_version` | integer | no |  |
 
+- index `ix_sales_enquiries_trace_id` (enquiries.trace_id)
 - index `ix_sales_enquiries_owner_user_id` (enquiries.owner_user_id)
 - index `ix_sales_enquiries_customer_id` (enquiries.customer_id)
-- index `ix_sales_enquiries_trace_id` (enquiries.trace_id)
 
 ### `sales.enquiry_lines`
 
@@ -454,8 +463,8 @@ Types are PostgreSQL types (`numeric` = exact decimal, `jsonb`, `timestamp with 
 | `row_version` | integer | no |  |
 
 - unique (enquiry_id, line_no)
-- check `ck_enquiry_lines_target_price_non_negative`: `target_price IS NULL OR target_price >= 0`
 - check `ck_enquiry_lines_qty_positive`: `qty IS NULL OR qty > 0`
+- check `ck_enquiry_lines_target_price_non_negative`: `target_price IS NULL OR target_price >= 0`
 - index `ix_sales_enquiry_lines_enquiry_id` (enquiry_lines.enquiry_id)
 - index `ix_sales_enquiry_lines_item_id` (enquiry_lines.item_id)
 
@@ -505,10 +514,10 @@ Types are PostgreSQL types (`numeric` = exact decimal, `jsonb`, `timestamp with 
 | `updated_by` | varchar(64) | yes |  |
 | `row_version` | integer | no |  |
 
+- check `ck_opportunities_value_non_negative`: `value IS NULL OR value >= 0`
 - check `ck_opportunities_stage`: `stage IN ('new', 'qualified', 'quoted', 'negotiation', 'won', 'lost')`
 - check `ck_opportunities_currency_iso`: `currency ~ '^[A-Z]{3}$'`
 - check `ck_opportunities_lost_requires_reason`: `stage <> 'lost' OR lost_reason IS NOT NULL`
-- check `ck_opportunities_value_non_negative`: `value IS NULL OR value >= 0`
 - index `ix_sales_opportunities_customer_id` (opportunities.customer_id)
 
 ### `sales.quotation_lines`
@@ -535,9 +544,9 @@ Types are PostgreSQL types (`numeric` = exact decimal, `jsonb`, `timestamp with 
 | `row_version` | integer | no |  |
 
 - unique (quotation_id, line_no)
+- check `ck_quotation_lines_gst_pct_range`: `gst_pct >= 0 AND gst_pct <= 100`
 - check `ck_quotation_lines_unit_price`: `unit_price IS NULL OR (unit_price >= 0 AND scale(unit_price) <= 4)`
 - check `ck_quotation_lines_qty_positive`: `qty IS NULL OR qty > 0`
-- check `ck_quotation_lines_gst_pct_range`: `gst_pct >= 0 AND gst_pct <= 100`
 - check `ck_quotation_lines_amount`: `amount IS NULL OR (amount >= 0 AND scale(amount) <= 2)`
 - index `ix_sales_quotation_lines_item_id` (quotation_lines.item_id)
 - index `ix_sales_quotation_lines_quotation_id` (quotation_lines.quotation_id)
@@ -581,15 +590,16 @@ Types are PostgreSQL types (`numeric` = exact decimal, `jsonb`, `timestamp with 
 | `updated_by` | varchar(64) | yes |  |
 | `row_version` | integer | no |  |
 
+- check `ck_quotations_validity_positive`: `validity_days > 0`
 - check `ck_quotations_totals_scale`: `scale(subtotal) <= 2 AND scale(tax_total) <= 2 AND scale(grand_total) <= 2`
 - check `ck_quotations_currency_iso`: `currency ~ '^[A-Z]{3}$'`
 - check `ck_quotations_version_positive`: `version >= 1`
 - check `ck_quotations_totals_foot`: `grand_total = subtotal + tax_total`
 - check `ck_quotations_totals_non_negative`: `subtotal >= 0 AND tax_total >= 0 AND grand_total >= 0`
-- check `ck_quotations_validity_positive`: `validity_days > 0`
 - index `ix_sales_quotations_enquiry_id` (quotations.enquiry_id)
-- index `ix_sales_quotations_customer_id` (quotations.customer_id)
 - index `ix_sales_quotations_approval_id` (quotations.approval_id)
+- index `ix_sales_quotations_pdf_artifact_id` (quotations.pdf_artifact_id)
+- index `ix_sales_quotations_customer_id` (quotations.customer_id)
 
 ## Schema `procurement`
 
@@ -617,6 +627,7 @@ Types are PostgreSQL types (`numeric` = exact decimal, `jsonb`, `timestamp with 
 
 - index `ix_procurement_comparison_rows_supplier_quotation_id` (comparison_rows.supplier_quotation_id)
 - index `ix_procurement_comparison_rows_comparison_id` (comparison_rows.comparison_id)
+- index `ix_procurement_comparison_rows_supplier_id` (comparison_rows.supplier_id)
 
 ### `procurement.comparisons`
 
@@ -679,6 +690,7 @@ Types are PostgreSQL types (`numeric` = exact decimal, `jsonb`, `timestamp with 
 | `updated_by` | varchar(64) | yes |  |
 | `row_version` | integer | no |  |
 
+- index `ix_procurement_po_confirmations_source_message_id` (po_confirmations.source_message_id)
 - index `ix_procurement_po_confirmations_po_id` (po_confirmations.po_id)
 
 ### `procurement.po_lines`
@@ -702,12 +714,12 @@ Types are PostgreSQL types (`numeric` = exact decimal, `jsonb`, `timestamp with 
 | `row_version` | integer | no |  |
 
 - unique (po_id, line_no)
+- check `ck_po_lines_amount`: `amount >= 0 AND scale(amount) <= 2`
 - check `ck_po_lines_gst_pct_range`: `gst_pct >= 0 AND gst_pct <= 100`
 - check `ck_po_lines_unit_price`: `unit_price >= 0 AND scale(unit_price) <= 4`
 - check `ck_po_lines_qty_positive`: `qty > 0`
-- check `ck_po_lines_amount`: `amount >= 0 AND scale(amount) <= 2`
-- index `ix_procurement_po_lines_po_id` (po_lines.po_id)
 - index `ix_procurement_po_lines_item_id` (po_lines.item_id)
+- index `ix_procurement_po_lines_po_id` (po_lines.po_id)
 
 ### `procurement.pr_lines`
 
@@ -728,8 +740,8 @@ Types are PostgreSQL types (`numeric` = exact decimal, `jsonb`, `timestamp with 
 | `updated_by` | varchar(64) | yes |  |
 | `row_version` | integer | no |  |
 
-- check `ck_pr_lines_qty_positive`: `qty IS NULL OR qty > 0`
 - check `ck_pr_lines_shortage_non_negative`: `shortage_qty IS NULL OR shortage_qty >= 0`
+- check `ck_pr_lines_qty_positive`: `qty IS NULL OR qty > 0`
 - index `ix_procurement_pr_lines_item_id` (pr_lines.item_id)
 - index `ix_procurement_pr_lines_pr_id` (pr_lines.pr_id)
 
@@ -756,15 +768,15 @@ Types are PostgreSQL types (`numeric` = exact decimal, `jsonb`, `timestamp with 
 | `updated_by` | varchar(64) | yes |  |
 | `row_version` | integer | no |  |
 
+- check `ck_procurement_requirements_demand_type`: `demand_type IN ('provisional', 'confirmed')`
 - check `ck_procurement_requirements_qty_positive`: `qty IS NULL OR qty > 0`
 - check `ck_procurement_requirements_status`: `status IN ('open', 'converted', 'cancelled')`
-- check `ck_procurement_requirements_demand_type`: `demand_type IN ('provisional', 'confirmed')`
+- index `ix_procurement_procurement_requirements_shortage_id` (procurement_requirements.shortage_id)
+- index `ix_procurement_procurement_requirements_trace_id` (procurement_requirements.trace_id)
 - unique index `uq_procurement_requirements_dedupe_open` (procurement_requirements.dedupe_key) where `status = 'open'`
 - index `ix_procurement_procurement_requirements_pr_id` (procurement_requirements.pr_id)
-- index `ix_procurement_procurement_requirements_shortage_id` (procurement_requirements.shortage_id)
 - index `ix_procurement_procurement_requirements_item_id` (procurement_requirements.item_id)
 - index `ix_procurement_procurement_requirements_demand_ref` (procurement_requirements.demand_ref)
-- index `ix_procurement_procurement_requirements_trace_id` (procurement_requirements.trace_id)
 
 ### `procurement.purchase_orders`
 
@@ -801,17 +813,19 @@ Types are PostgreSQL types (`numeric` = exact decimal, `jsonb`, `timestamp with 
 | `updated_by` | varchar(64) | yes |  |
 | `row_version` | integer | no |  |
 
+- check `ck_purchase_orders_version_positive`: `version >= 1`
 - check `ck_purchase_orders_totals_foot`: `grand_total = subtotal + freight + tax_total`
 - check `ck_purchase_orders_totals_non_negative`: `subtotal >= 0 AND freight >= 0 AND tax_total >= 0 AND grand_total >= 0`
 - check `ck_purchase_orders_currency_iso`: `currency ~ '^[A-Z]{3}$'`
 - check `ck_purchase_orders_totals_scale`: `scale(subtotal) <= 2 AND scale(freight) <= 2 AND scale(tax_total) <= 2 AND scale(grand_total) <= 2`
-- check `ck_purchase_orders_version_positive`: `version >= 1`
-- index `ix_procurement_purchase_orders_pr_id` (purchase_orders.pr_id)
-- index `ix_procurement_purchase_orders_supplier_id` (purchase_orders.supplier_id)
 - index `ix_procurement_purchase_orders_eta` (purchase_orders.eta)
-- index `ix_procurement_purchase_orders_status` (purchase_orders.status)
-- index `ix_procurement_purchase_orders_approval_id` (purchase_orders.approval_id)
+- index `ix_procurement_purchase_orders_pr_id` (purchase_orders.pr_id)
+- index `ix_procurement_purchase_orders_pdf_artifact_id` (purchase_orders.pdf_artifact_id)
 - index `ix_procurement_purchase_orders_comparison_id` (purchase_orders.comparison_id)
+- index `ix_procurement_purchase_orders_supplier_id` (purchase_orders.supplier_id)
+- index `ix_procurement_purchase_orders_supplier_quotation_id` (purchase_orders.supplier_quotation_id)
+- index `ix_procurement_purchase_orders_approval_id` (purchase_orders.approval_id)
+- index `ix_procurement_purchase_orders_status` (purchase_orders.status)
 
 ### `procurement.purchase_requisitions`
 
@@ -839,8 +853,8 @@ Types are PostgreSQL types (`numeric` = exact decimal, `jsonb`, `timestamp with 
 | `updated_by` | varchar(64) | yes |  |
 | `row_version` | integer | no |  |
 
-- check `ck_purchase_requisitions_demand_status`: `demand_status IN ('provisional', 'confirmed', 'cancelled')`
 - check `ck_purchase_requisitions_source`: `source IN ('shortage', 'manual')`
+- check `ck_purchase_requisitions_demand_status`: `demand_status IN ('provisional', 'confirmed', 'cancelled')`
 - index `ix_procurement_purchase_requisitions_requirement_id` (purchase_requisitions.requirement_id)
 - index `ix_procurement_purchase_requisitions_trace_id` (purchase_requisitions.trace_id)
 - index `ix_procurement_purchase_requisitions_shortage_id` (purchase_requisitions.shortage_id)
@@ -867,8 +881,8 @@ Types are PostgreSQL types (`numeric` = exact decimal, `jsonb`, `timestamp with 
 | `row_version` | integer | no |  |
 
 - unique (rfq_id, supplier_id)
-- index `ix_procurement_rfq_suppliers_rfq_id` (rfq_suppliers.rfq_id)
 - index `ix_procurement_rfq_suppliers_supplier_id` (rfq_suppliers.supplier_id)
+- index `ix_procurement_rfq_suppliers_rfq_id` (rfq_suppliers.rfq_id)
 
 ### `procurement.rfqs`
 
@@ -894,12 +908,12 @@ Types are PostgreSQL types (`numeric` = exact decimal, `jsonb`, `timestamp with 
 | `updated_by` | varchar(64) | yes |  |
 | `row_version` | integer | no |  |
 
-- check `ck_rfqs_version_positive`: `version >= 1`
 - check `ck_rfqs_qty_positive`: `qty IS NULL OR qty > 0`
-- index `ix_procurement_rfqs_item_id` (rfqs.item_id)
+- check `ck_rfqs_version_positive`: `version >= 1`
 - index `ix_procurement_rfqs_pr_id` (rfqs.pr_id)
 - index `ix_procurement_rfqs_approval_id` (rfqs.approval_id)
 - index `ix_procurement_rfqs_status` (rfqs.status, rfqs.due_date)
+- index `ix_procurement_rfqs_item_id` (rfqs.item_id)
 
 ### `procurement.supplier_performance`
 
@@ -960,14 +974,16 @@ Types are PostgreSQL types (`numeric` = exact decimal, `jsonb`, `timestamp with 
 | `updated_by` | varchar(64) | yes |  |
 | `row_version` | integer | no |  |
 
+- check `ck_supplier_quotations_amounts_non_negative`: `(unit_price IS NULL OR unit_price >= 0) AND (freight IS NULL OR freight >= 0) AND (other_charges IS NULL OR other_charges >= 0) AND (tax_amount IS NULL OR tax_amount >= 0) AND (total IS NULL OR total >= 0)`
 - check `ck_supplier_quotations_source_type`: `source_type IN ('email', 'pdf', 'xlsx')`
 - check `ck_supplier_quotations_currency_iso`: `currency IS NULL OR currency ~ '^[A-Z]{3}$'`
 - check `ck_supplier_quotations_qty_positive`: `qty IS NULL OR qty > 0`
-- check `ck_supplier_quotations_amounts_non_negative`: `(unit_price IS NULL OR unit_price >= 0) AND (freight IS NULL OR freight >= 0) AND (other_charges IS NULL OR other_charges >= 0) AND (tax_amount IS NULL OR tax_amount >= 0) AND (total IS NULL OR total >= 0)`
-- index `ix_procurement_supplier_quotations_supplier_id` (supplier_quotations.supplier_id)
-- index `ix_procurement_supplier_quotations_rfq_id` (supplier_quotations.rfq_id)
-- index `ix_procurement_supplier_quotations_source_message_id` (supplier_quotations.source_message_id)
 - index `ix_procurement_supplier_quotations_status` (supplier_quotations.status)
+- index `ix_procurement_supplier_quotations_supplier_id` (supplier_quotations.supplier_id)
+- index `ix_procurement_supplier_quotations_item_id` (supplier_quotations.item_id)
+- index `ix_procurement_supplier_quotations_source_message_id` (supplier_quotations.source_message_id)
+- index `ix_procurement_supplier_quotations_rfq_id` (supplier_quotations.rfq_id)
+- index `ix_procurement_supplier_quotations_source_artifact_id` (supplier_quotations.source_artifact_id)
 
 ## Schema `governance`
 
@@ -1004,15 +1020,16 @@ Types are PostgreSQL types (`numeric` = exact decimal, `jsonb`, `timestamp with 
 | `updated_by` | varchar(64) | yes |  |
 | `row_version` | integer | no |  |
 
-- check `ck_approvals_amount_non_negative`: `amount IS NULL OR amount >= 0`
 - check `ck_approvals_currency_iso`: `currency ~ '^[A-Z]{3}$'`
 - check `ck_approvals_status`: `status IN ('pending', 'approved', 'rejected', 'changes_requested', 'expired', 'cancelled')`
 - check `ck_approvals_hash_length`: `length(artifact_hash) = 64`
 - check `ck_approvals_action`: `action IN ('AP-QUO-SEND', 'AP-DISC', 'AP-DEL-COMMIT', 'AP-RFQ-SEND', 'AP-SUP-SELECT', 'AP-PO-ISSUE', 'AP-FUP-SEND')`
 - check `ck_approvals_band`: `band IS NULL OR band IN ('B1', 'B2', 'B3')`
+- check `ck_approvals_amount_non_negative`: `amount IS NULL OR amount >= 0`
 - index `ix_governance_approvals_artifact_id` (approvals.artifact_id)
-- index `ix_governance_approvals_status` (approvals.status, approvals.action)
 - index `ix_governance_approvals_trace_id` (approvals.trace_id)
+- index `ix_governance_approvals_snapshot_id` (approvals.snapshot_id)
+- index `ix_governance_approvals_status` (approvals.status, approvals.action)
 
 ### `governance.artifact_snapshots`
 
@@ -1031,8 +1048,8 @@ Immutable copy of the exact artifact content an approval was requested for (cont
 | `trace_id` | varchar(40) | yes |  |
 
 - unique (artifact_type, artifact_id, content_hash)
-- check `ck_artifact_snapshots_hash_length`: `length(content_hash) = 64`
 - check `ck_artifact_snapshots_version_positive`: `artifact_version >= 1`
+- check `ck_artifact_snapshots_hash_length`: `length(content_hash) = 64`
 - index `ix_governance_artifact_snapshots_artifact_type` (artifact_snapshots.artifact_type, artifact_snapshots.artifact_id, artifact_snapshots.artifact_version)
 
 ### `governance.policies`
@@ -1082,9 +1099,21 @@ Immutable copy of the exact artifact content an approval was requested for (cont
 | `error` | text | yes |  |
 | `trace_id` | varchar(40) | yes |  |
 | `skills` | jsonb | yes |  |
+| `model_alias` | varchar(40) | yes |  |
+| `skill_id` | varchar(12) | yes |  |
+| `correlation_id` | varchar(60) | yes |  |
+| `gateway_call_id` | varchar(64) | yes |  |
+| `route` | varchar(20) | yes |  |
+| `routed_from` | varchar(40) | yes |  |
+| `retries` | integer | no |  |
+| `error_category` | varchar(40) | yes |  |
 | `created_at` | timestamp with time zone | no |  |
 
+- check `ck_agent_runs_retries`: `retries >= 0`
+- check `ck_agent_runs_route`: `route IS NULL OR route IN ('primary', 'fallback', 'escalation')`
+- index `ix_agent_runtime_agent_runs_skill_id` (agent_runs.skill_id)
 - index `ix_agent_runtime_agent_runs_task_id` (agent_runs.task_id)
+- index `ix_agent_runs_created_at` (agent_runs.created_at)
 
 ### `agent_runtime.job_locks`
 
@@ -1138,11 +1167,11 @@ Immutable copy of the exact artifact content an approval was requested for (cont
 | `error_code` | varchar(40) | yes |  |
 | `created_at` | timestamp with time zone | no |  |
 
-- index `ix_agent_runtime_skill_executions_agent_id` (skill_executions.agent_id)
 - index `ix_agent_runtime_skill_executions_task_id` (skill_executions.task_id)
+- index `ix_agent_runtime_skill_executions_created_at` (skill_executions.created_at)
 - index `ix_agent_runtime_skill_executions_trace_id` (skill_executions.trace_id)
 - index `ix_agent_runtime_skill_executions_skill_id` (skill_executions.skill_id)
-- index `ix_agent_runtime_skill_executions_created_at` (skill_executions.created_at)
+- index `ix_agent_runtime_skill_executions_agent_id` (skill_executions.agent_id)
 
 ### `agent_runtime.tasks`
 
@@ -1177,12 +1206,12 @@ Immutable copy of the exact artifact content an approval was requested for (cont
 | `updated_by` | varchar(64) | yes |  |
 | `row_version` | integer | no |  |
 
-- check `ck_tasks_status`: `status IN ('created', 'assigned', 'in_progress', 'retry_wait', 'blocked', 'waiting_peer', 'waiting_approval', 'completed', 'completed_with_gaps', 'failed', 'rejected', 'cancelled')`
 - check `ck_tasks_attempts`: `attempts >= 0 AND max_attempts >= 1`
-- index `ix_agent_runtime_tasks_trace_id` (tasks.trace_id)
-- index `ix_tasks_lease` (tasks.lease_expires_at) where `status = 'in_progress'`
+- check `ck_tasks_status`: `status IN ('created', 'assigned', 'in_progress', 'retry_wait', 'blocked', 'waiting_peer', 'waiting_approval', 'completed', 'completed_with_gaps', 'failed', 'rejected', 'cancelled')`
 - index `ix_agent_runtime_tasks_workflow_id` (tasks.workflow_id)
 - index `ix_tasks_queue` (tasks.status, tasks.priority, tasks.not_before)
+- index `ix_agent_runtime_tasks_trace_id` (tasks.trace_id)
+- index `ix_tasks_lease` (tasks.lease_expires_at) where `status = 'in_progress'`
 
 ### `agent_runtime.tool_calls`
 
@@ -1274,8 +1303,8 @@ Immutable copy of the exact artifact content an approval was requested for (cont
 | `last_error` | text | yes |  |
 
 - index `ix_events_pending` (events.occurred_at) where `dispatched = false AND dead_letter = false`
-- index `ix_integration_events_entity_type` (events.entity_type, events.entity_id)
 - index `ix_integration_events_event_type` (events.event_type)
+- index `ix_integration_events_entity_type` (events.entity_type, events.entity_id)
 
 ### `integration.executions`
 
@@ -1300,8 +1329,8 @@ Immutable copy of the exact artifact content an approval was requested for (cont
 | `updated_by` | varchar(64) | yes |  |
 | `row_version` | integer | no |  |
 
-- check `ck_executions_status`: `status IN ('pending', 'sent', 'failed', 'blocked')`
 - check `ck_executions_attempts`: `attempts >= 0`
+- check `ck_executions_status`: `status IN ('pending', 'sent', 'failed', 'blocked')`
 - index `ix_integration_executions_approval_id` (executions.approval_id)
 
 ### `integration.idempotency_keys`
@@ -1345,11 +1374,11 @@ Immutable copy of the exact artifact content an approval was requested for (cont
 | `updated_by` | varchar(64) | yes |  |
 | `row_version` | integer | no |  |
 
-- check `ck_mail_messages_direction`: `direction IN ('in', 'out')`
 - check `ck_mail_messages_mailbox`: `mailbox IN ('sales', 'purchase')`
-- index `ix_integration_mail_messages_party_id` (mail_messages.party_id)
+- check `ck_mail_messages_direction`: `direction IN ('in', 'out')`
 - index `ix_integration_mail_messages_received_at` (mail_messages.received_at)
 - index `ix_integration_mail_messages_thread_id` (mail_messages.thread_id)
+- index `ix_integration_mail_messages_party_id` (mail_messages.party_id)
 
 ## Schema `platform`
 
@@ -1374,8 +1403,8 @@ Immutable copy of the exact artifact content an approval was requested for (cont
 | `updated_by` | varchar(64) | yes |  |
 | `row_version` | integer | no |  |
 
-- check `ck_artifacts_sha256_length`: `length(sha256) = 64`
 - check `ck_artifacts_size_non_negative`: `size >= 0`
+- check `ck_artifacts_sha256_length`: `length(sha256) = 64`
 - index `ix_platform_artifacts_entity_id` (artifacts.entity_id)
 - index `ix_platform_artifacts_sha256` (artifacts.sha256)
 
@@ -1428,7 +1457,7 @@ Append-only, hash-chained (prev_hash -> hash). UPDATE/DELETE rejected by trigger
 | `hash` | varchar(64) | no |  |
 
 - check `ck_audit_log_actor_type`: `actor_type IN ('user', 'agent', 'system')`
-- index `ix_audit_audit_log_entity_id` (audit_log.entity_id)
-- index `ix_audit_audit_log_ts` (audit_log.ts)
 - index `ix_audit_audit_log_trace_id` (audit_log.trace_id)
 - index `ix_audit_audit_log_entity_type` (audit_log.entity_type, audit_log.entity_id)
+- index `ix_audit_audit_log_entity_id` (audit_log.entity_id)
+- index `ix_audit_audit_log_ts` (audit_log.ts)

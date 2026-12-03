@@ -1,54 +1,46 @@
-# agent-backend: PostgreSQL + one-shot migration job + API. The UI is the separate agent-frontend service.
+# agent-backend: one-shot migration job + API, against a PostgreSQL server on the host (no database container).
+# The UI is the separate agent-frontend service.
 # No external sends: mail stays in the simulator outbox unless MAIL_MODE=smtp AND ALLOW_EXTERNAL_SEND=true
 # are set deliberately in .env. Ports are bound to 127.0.0.1 only.
 #
+# Database: your local PostgreSQL (DB_HOST/DB_PORT, default host.docker.internal:5432). Create the roles and the
+# manufacturing_agents(+_test) databases once with deploy/postgres/initdb/01-roles-and-databases.sh as the superuser.
+# The server must accept connections from Docker: listen_addresses and pg_hba.conf must allow the Docker network.
+#
 # Database identities (docs/database/database-security.md):
-#   POSTGRES_USER (admin)  initialises the server; never used by the app
 #   agents_migrator        `migrate` service: alembic upgrade head (owns the schemas)
 #   agents_app             `api` service: DML only, cannot alter schema or rewrite audit.audit_log
 #   agents_readonly        reporting / support
-# The roles and the manufacturing_agents(+_test) databases are created by deploy/postgres/initdb on the FIRST start
-# of an empty volume. Existing volumes are never dropped or re-initialised by this file.
-services:
-  db:
-    image: postgres:16-alpine
-    environment:
-      POSTGRES_USER: ${POSTGRES_ADMIN_USER:-agents_admin}
-      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?set POSTGRES_ADMIN_PASSWORD in .env}
-      POSTGRES_DB: postgres
-      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
-      APP_DB_NAME: manufacturing_agents
-      DB_MIGRATOR_PASSWORD: ${DB_MIGRATOR_PASSWORD:?set DB_MIGRATOR_PASSWORD in .env}
-      DB_APP_PASSWORD: ${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
-      DB_READONLY_PASSWORD: ${DB_READONLY_PASSWORD:?set DB_READONLY_PASSWORD in .env}
-    ports:
-      # host port defaults to 5433 so it does not clash with a locally installed PostgreSQL on 5432
-      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
-    volumes:
-      - pg-data:/var/lib/postgresql/data
-      - ./deploy/postgres/initdb:/docker-entrypoint-initdb.d:ro
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d manufacturing_agents"]
-      interval: 5s
-      timeout: 5s
-      retries: 30
-    restart: unless-stopped
+#
+# LLM gateway: a separate project, ../litellm-gateway (docs/infrastructure/litellm-setup.md). With LLM_MODE=gateway
+# the api calls http://litellm:4000 on the shared internal Docker network `llm-gateway`, using only its two agent
+# virtual keys. LLM_MODE=mock (default) needs no gateway. Either project may be started first.
 
+services:
   migrate:
     build: .
     image: agent-backend:local
     env_file: .env
     environment:
-      MIGRATION_DATABASE_URL: postgresql+psycopg://agents_migrator:${DB_MIGRATOR_PASSWORD}@db:5432/manufacturing_agents
-      DATABASE_URL: postgresql+psycopg://agents_app:${DB_APP_PASSWORD}@db:5432/manufacturing_agents
+      MIGRATION_DATABASE_URL: postgresql+psycopg://agents_migrator:${DB_MIGRATOR_PASSWORD:?set DB_MIGRATOR_PASSWORD in .env}@${DB_HOST:-host.docker.internal}:${DB_PORT:-5432}/manufacturing_agents
+      DATABASE_URL: postgresql+psycopg://agents_app:${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}@${DB_HOST:-host.docker.internal}:${DB_PORT:-5432}/manufacturing_agents
       TEST_DATABASE_URL: ""
       READONLY_DATABASE_URL: ""
       POSTGRES_ADMIN_PASSWORD: ""
       DB_READONLY_PASSWORD: ""
+      ANTHROPIC_API_KEY: ""
+      ANTHROPIC_FOUNDRY_API_KEY: ""
+      LITELLM_MASTER_KEY: ""
+      LITELLM_SALES_API_KEY: ""
+      LITELLM_PROCUREMENT_API_KEY: ""
+      LITELLM_DEV_API_KEY: ""
+      LITELLM_EVAL_API_KEY: ""
+      LITELLM_ADMIN_API_KEY: ""
+      LITELLM_DB_PASSWORD: ""
+      LITELLM_REDIS_PASSWORD: ""
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     command: ["python", "-m", "app.migrate"]
-    depends_on:
-      db:
-        condition: service_healthy
     restart: "no"
 
   api:
@@ -58,7 +50,7 @@ services:
     environment:
       DATA_DIR: /data                               # attachments, artifacts, generated files
       CORS_ORIGINS: ${CORS_ORIGINS:-}               # only needed if a browser calls the API cross-origin
-      DATABASE_URL: postgresql+psycopg://agents_app:${DB_APP_PASSWORD}@db:5432/manufacturing_agents
+      DATABASE_URL: postgresql+psycopg://agents_app:${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}@${DB_HOST:-host.docker.internal}:${DB_PORT:-5432}/manufacturing_agents
       MIGRATE_ON_START: "false"
       # .env holds every identity's secret for host use; the app container gets only its own role's URL
       MIGRATION_DATABASE_URL: ""
@@ -68,9 +60,21 @@ services:
       DB_MIGRATOR_PASSWORD: ""
       DB_READONLY_PASSWORD: ""
       DB_APP_PASSWORD: ""
+      # LLM: the API holds only the two agent virtual keys. Never the provider key or the gateway master key.
+      LLM_MODE: ${LLM_MODE:-mock}
+      LITELLM_BASE_URL: http://litellm:4000
+      ANTHROPIC_API_KEY: ""
+      ANTHROPIC_FOUNDRY_API_KEY: ""
+      LITELLM_MASTER_KEY: ""
+      LITELLM_ADMIN_API_KEY: ""
+      LITELLM_DEV_API_KEY: ""
+      LITELLM_EVAL_API_KEY: ""
+      LITELLM_DB_PASSWORD: ""
+      LITELLM_REDIS_PASSWORD: ""
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks: [default, llm-gateway]
     depends_on:
-      db:
-        condition: service_healthy
       migrate:
         condition: service_completed_successfully
     ports:
@@ -79,6 +83,11 @@ services:
       - app-data:/data
     restart: unless-stopped
 
+networks:
+  default: {}
+  llm-gateway:
+    name: llm-gateway                    # shared with ../litellm-gateway (same name and settings there)
+    internal: true
+
 volumes:
   app-data:
-  pg-data:

@@ -70,10 +70,10 @@ def test_discovery_reads_front_matter_only(reg):
 
 @pytest.mark.parametrize("old,new,needle", [
     ("id: SKL-SA-03", "id: SALES-3", "id must look like"),
-    ("version: 1.0.0", "version: one", "semver"),
+    ("version: 1.1.0", "version: one", "semver"),
     ("requirement_ids: [SA-FR-01, SA-FR-02, SA-FR-28]", "requirement_ids: [XX-99]", "unrecognised requirement"),
-    ("model_tier: fast", "model_tier: fast\nunexpected_key: 1", "Extra inputs are not permitted"),
-    ("version: 1.0.0", "version: 1.0.0\nmin_runtime: \"9.0\"", "needs skill runtime 9.0"),
+    ("model_alias: fast-model", "model_alias: fast-model\nunexpected_key: 1", "Extra inputs are not permitted"),
+    ("version: 1.1.0", "version: 1.1.0\nmin_runtime: \"9.0\"", "needs skill runtime 9.0"),
 ])
 def test_invalid_metadata_is_rejected(tmp_path, reg, old, new, needle):
     from app.platform import skills
@@ -151,7 +151,7 @@ def test_new_major_version_is_not_picked_up_by_v1_callers(tmp_path, reg, db):
     from app.platform import skills
 
     d = _copy_skill(tmp_path, "sales-mail-classification")
-    _edit(d / "SKILL.md", "version: 1.0.0", "version: 2.0.0")
+    _edit(d / "SKILL.md", "version: 1.1.0", "version: 2.0.0")
     skills.reset_registry(tmp_path)
     try:
         with pytest.raises(ToolError) as e:
@@ -166,8 +166,8 @@ def test_prompt_composes_guardrails_rules_and_only_the_bound_skill(reg, db):
     from app.platform import skills
 
     p = skills.build_prompt(db, "AG-02", "sales.classify_mail")
-    assert p.skills == ["SKL-PL-01@1.0.0", "SKL-PL-02@1.0.0", "SKL-SA-01@1.0.0", "SKL-SA-03@1.0.0"]
-    assert p.tier == "fast"
+    assert p.skills == ["SKL-PL-01@1.0.0", "SKL-PL-02@1.0.0", "SKL-SA-01@1.0.0", "SKL-SA-03@1.1.0"]
+    assert p.tier == "fast" and p.route.preferred == "fast-model"
     assert "<untrusted_email>" in p.system and "SA-BR-07" in p.system and "`noise`" in p.system
     assert "## Triggers" not in p.system and "## Allowed tools" not in p.system  # only prompt sections
     assert "extraction" not in p.system.lower() or "SKL-SA-02" not in p.system
@@ -175,7 +175,7 @@ def test_prompt_composes_guardrails_rules_and_only_the_bound_skill(reg, db):
     # only the skills used were loaded (AG-04 skills untouched)
     assert not reg.get("SKL-PR-01")._cache and not reg.get("SKL-PR-02")._cache
     p4 = skills.build_prompt(db, "AG-04", "procurement.extract_quote")
-    assert p4.skills[:3] == ["SKL-PL-01@1.0.0", "SKL-PL-02@1.0.0", "SKL-PR-01@1.0.0"] and p4.tier == "strong"
+    assert p4.skills[:3] == ["SKL-PL-01@1.0.0", "SKL-PL-02@1.0.0", "SKL-PR-01@1.0.0"] and p4.tier == "strong" and p4.route.preferred == "standard-model"
     assert "Worked examples" in p4.system and "SA-BR-" not in p4.system
 
 

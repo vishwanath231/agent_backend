@@ -40,7 +40,7 @@ Test files: `xwf` = `tests/test_xwf01_scenario.py`, `fail` = `tests/test_failure
 | SA-FR-25 | Exception handling and escalation | runtime `agent.exception` event and notification | fail::send_failure | TESTED | |
 | SA-FR-26 | Audit and communication history | `platform/audit.py`, threads | unit::audit_chain, xwf | TESTED | |
 | SA-FR-27 | Daily activity summary | report `activity`, JOB-08 | — | IMPLEMENTED | |
-| SA-FR-28 | Prompt-injection defence | `llm.wrap`/GUARD, guardrail skill SKL-PL-01 in every prompt, `grounding.suspected_instructions` backstop → conflict + audit, deterministic policy | fail::prompt_injection; test_skills (backstop, sales e2e, eval critical cases) | TESTED | Fixture provider only; a red-team run against the Claude provider is pending |
+| SA-FR-28 | Prompt-injection defence | `llm.wrap`/GUARD, guardrail skill SKL-PL-01 in every prompt, `grounding.suspected_instructions` backstop → conflict + audit, deterministic policy | fail::prompt_injection; test_skills (backstop, sales e2e, eval critical cases) | TESTED | Mock mode, and through the LiteLLM gateway with a mock upstream (guard + wrapping on the wire, `tests/test_llm_gateway.py`); a red-team run against live Claude is pending |
 | SA-FR-29 | Management query and dashboard feeds | `/metrics`, list APIs, Dashboard UI | — | IMPLEMENTED | |
 | SA-FR-30 | Extraction evidence and confidence review | envelope sources and confidence, UI | xwf | TESTED | |
 | SA-FR-31 | Similar past quotations | TL-SA-02 customer history (last 10) | — | IN PROGRESS | No similarity retrieval |
@@ -115,3 +115,17 @@ Test files: `xwf` = `tests/test_xwf01_scenario.py`, `fail` = `tests/test_failure
 | Append-only audit log (16.3.32), least-privilege DB roles | TESTED | `test_db_schema.py` privilege probes, trigger tests; `unit::audit_chain_detects_tamper` (trigger bypass still detected) |
 | Cost/margin visibility by role (OQ-29) at the data-access layer | TESTED | `test_db_pydantic_schemas.py`, `fail::rbac_cost`, `xwf` |
 | Idempotent seeds; no demo data in production | TESTED | `test_db_schema.py::test_seeds_…`, `::test_demo_seed_refused_in_production` |
+
+## PROPOSED: LLM gateway (ADR-016; no source requirement ID)
+The gateway is infrastructure requested on 03-Dec-2026. It serves existing requirements and adds none:
+- SA-FR-28 / PR prompt-injection defences: unchanged, and now verified on the gateway path.
+- OQ-18: data leaving the premises is documented.
+
+| Item | Implementation | Tests | Status |
+|---|---|---|---|
+| One provider key, held only by the gateway; per-agent virtual keys | `../litellm-gateway/` (separate compose project) | `tests/gateway` (auth, admin routes) + compose secret audit | TESTED (mock upstream) |
+| Alias routing, no downgrade, bounded fallback/escalation | `platform/model_routing.py`, skill front matter | `test_llm_gateway.py`, `test_skills.py` | TESTED |
+| Rate limits, back-pressure, fairness, retry-after | `llm_client._Admission`, `runtime._claim`, `keys.yaml` | `test_llm_gateway.py`, `tests/gateway`, `test_postgres.py` | TESTED (mock upstream) |
+| Usage attribution and monitoring without content | migration 0010, `/api/v1/llm/*`, `/metrics` | `test_llm_gateway.py`, `tests/gateway` spend-log test | TESTED |
+| Live Anthropic behaviour | `tests/gateway/test_live_smoke.py` | — | NOT RUN (no key; needs approval) |
+

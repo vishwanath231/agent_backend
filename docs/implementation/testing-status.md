@@ -2,6 +2,37 @@
 
 Only results that were actually executed are recorded here.
 
+## Microsoft Foundry upstream for the gateway: 03-Dec-2026
+```
+harness HARNESS_UPSTREAM=foundry (LiteLLM azure_ai → mock at /anthropic/v1/messages, x-api-key)
+  pytest tests/gateway → 17 passed, 2 skipped; then back to anthropic → 17 passed, 2 skipped
+verify_models.py: anthropic (Models API) OK ×3; foundry --probe OK ×3; a wrong deployment name → FAIL, exit 1
+tests/test_llm_gateway.py + test_skills.py → 84 passed (incl. production refusal of ANTHROPIC_FOUNDRY_API_KEY)
+real resource rg-claudeagentapi-resource: POST /anthropic/v1/messages without a key → 401 (reachable; no key used)
+```
+**LIVE (later the same day):** with the user's key in `.env`, `verify_models.py --probe` (run as above) answered OK for all three aliases: fast → `claude-haiku-5-5`, standard and reasoning → `claude-opus-5-5`. That is 3 calls, 30 input and 3 output tokens. The responses report `inference_geo: global` (Global Standard deployment; relevant to OQ-18).
+**Not yet live:** structured output, tools, streaming and the agent flows through the gateway on Foundry. They are mock-verified only; the gateway itself is not started (needs the `litellm_gateway` DB).
+
+## LiteLLM gateway (ADR-016): 03-Dec-2026
+```
+pytest -q --ignore=tests/gateway (LLM_MODE=mock, local PG 18 _test DB)   → 176 passed (267 s)
+  incl. tests/test_llm_gateway.py 57 (client, routing, retries, fallback, escalation, admission, tools, endpoints)
+LITELLM_TEST_BASE_URL=http://127.0.0.1:4400 pytest tests/gateway         → 17 passed, 2 skipped (live smoke: no key)
+  real ghcr.io/berriai/litellm:v1.112.1 (digest-pinned) + PG 18 + Redis 8.4 + mock Anthropic upstream; 0 tokens
+  incl. AG-02, AG-04 and the Chapter 13 XWF-01 scenario end to end through the gateway
+ruff check . → All checks passed; skills check → 18 skills, 0 errors; app.migrate check → no drift
+dev DB: app.migrate → 0010_llm_gateway_attribution (head); verify_database.py → 16/16
+init-litellm-db.sh: run twice in a disposable PostgreSQL 18 container (idempotent) - NOT run on the host server
+docker compose config: default (no profile) and --profile gateway --profile mock-provider both valid;
+  per-service secret audit: provider key only in litellm; api only the two agent keys; migrate none
+load_test.py 10/25/50/100 concurrent tasks (mock, 800 ms) → docs/infrastructure/llm-load-testing.md
+```
+First full run: 7 failures. Two `test_postgres.py` concurrency tests failed because the new per-agent claim cap left workers idle when only one agent had work; claiming is now work-conserving. Five `test_skills.py` tests asserted the old `1.0.0` versions and `model_tier`; they were updated for the 1.1.0 skills.
+**Not run:** any call to the live Anthropic API (no key; `tests/gateway/test_live_smoke.py` needs `LITELLM_LIVE_SMOKE=I_APPROVE_SPEND`), `verify_models.py` against the account, and `docker compose --profile gateway up` against the host PostgreSQL (needs the `litellm_gateway` DB, which needs superuser credentials).
+
+## Usage API run: 03-Dec-2026
+`ruff check .` clean; `pytest -q` 136 passed (292 s) on the local PostgreSQL test database, including the 4 new `tests/test_usage.py` tests.
+
 ## Database architecture (ADR-014), 03-Dec-2026, PostgreSQL only
 ```
 local PostgreSQL 18.4 (Windows service, 127.0.0.1:5432, TimeZone=Asia/Calcutta) - current .env target
@@ -40,6 +71,7 @@ Environment: temporary SQLite per session, `LLM_PROVIDER=fixture`, `MAIL_MODE=si
 | File | Tests | What it covers |
 |---|---|---|
 | `tests/test_units.py` | 16 | PR sizing; RM formula; cost and margin (411.90 / 21.99%); quote and GST totals; landed 294; scoring 93.81 / 63.73 / 80.00; no-history neutrality; credit terms; OTD 93.94%; bands B1/B2/B3 at 25,000 / 25,000.01 / 10,00,000 / 10,00,001; envelope never-invent rules; number grounding; INR grouping; Mon–Sat business days; audit-chain tamper detection |
+| `tests/test_usage.py` | 4 | Usage API: totals, failed %, IST day buckets (00:10 IST lands on the IST day), top-4 features + "other", agent/model shares, per-task run grouping with filters and paging, RBAC (sales_exec 403), `days` validation |
 | `tests/test_xwf01_scenario.py` | 1 | The whole Chapter 13 XWF-01 flow through the API (see below) plus the WF-04 delay and duplicate-delay suppression |
 | `tests/test_skills.py` | 26 | Discovery and clean check; front-matter-only loading; invalid metadata (5); unsafe skills (EXEC tool, wider than agent allowlist, unknown tool, missing section, undeclared file, digits in template, duplicate id); schema contract; selection right/wrong agent, unknown, major-version refusal; prompt composition + progressive loading + includes + cap; structured-output contract; template missing value / path escape / agent mismatch; tool scope deny + trace; failed trace kept after rollback; lost-reason taxonomy = code; recommendation style; injection backstop; eval datasets; admin disable/enable (RBAC, reason, 409 for required, SKILL_DISABLED fails visibly, audit); sales e2e (SA-02…SA-08, JOB-02 follow-up, reply intent, lost analysis); procurement e2e (PR-02/03/04/06, JOB-03 reminder, injection conflict) |
 | `tests/test_failure_paths.py` | 14 | Missing quantity → needs_info → human fix (with If-Match 428/412); rejection (reason required) → revision → new hash → new approval → send once; hash binding (wrong hash 409, edited artifact 409); wrong-role approver 403; prompt injection has no effect; peer unavailable → gaps, no promised date, no shortage guessed; mail send failure → retries → notification → manual retry → exactly one send; duplicate inbound mail; duplicate events; emergency stop blocks send then resumes; auth/CSRF; RBAC row-level and cost masking; supplier totals mismatch → conflict; supplier no response → comparison of received quotes + no-response list |

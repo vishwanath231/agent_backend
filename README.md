@@ -7,7 +7,7 @@ An agentic application for a manufacturer. It covers two agents from the Manufac
 
 A cross-agent workflow (XWF-01) connects them with a single trace ID. In the Chapter 13 scenario, a customer asks for 500 pcs and 300 are in stock. The 200-piece shortage needs 168 kg of billet, of which 100 kg is available, so a PR is raised for 100 kg. The RFQ goes to suppliers and three quotes come back (email, PDF and Excel). SUP-011 is recommended at 93.81. The PO for ₹34,692 is approved and sent, the supplier confirms an ETA of 17-Dec, and a later delay notice starts WF-04.
 
-> **Development status.** The backend and UI run and are covered by 132 automated tests on PostgreSQL (including 7 concurrency tests and 51 database tests) (see `docs/implementation/testing-status.md`). Peer agents AG-03/AG-05/AG-08, the ERP and the CRM are **development stubs or fixtures**. Mail runs through a **simulator** by default. The default LLM provider is a **deterministic fixture** (rule-based extractors). Before production you need live adapters (DP-01…DP-03), an identity provider (DP-04), the signed approval matrix (DP-06) and the open questions answered. It is not production-ready yet.
+> **Development status.** The backend and UI run and are covered by 176 automated tests on PostgreSQL (including 7 concurrency tests and 51 database tests), plus 17 LLM-gateway tests against the real LiteLLM image (see `docs/implementation/testing-status.md`). Peer agents AG-03/AG-05/AG-08, the ERP and the CRM are **development stubs or fixtures**. Mail runs through a **simulator** by default. The default LLM mode is a **deterministic mock** (rule-based extractors); Claude is used through the LiteLLM gateway, verified so far against a mock upstream only (no live Anthropic key yet). Before production you need live adapters (DP-01…DP-03), an identity provider (DP-04), the signed approval matrix (DP-06) and the open questions answered. It is not production-ready yet.
 
 ## Services
 
@@ -20,7 +20,7 @@ unchanged. See ADR-015 in `docs/architecture/architecture-decisions.md`.
 |---|---|---|---|
 | API + workers | agent-backend (this) | `uvicorn app.main:app` / `docker compose up` | 8000 |
 | Console | agent-frontend | `npm run dev` (Vite proxy) / nginx container | 5173 / 8080 |
-| Database | - | PostgreSQL 16+ | 5432 (local) or 5433 (compose) |
+| Database | - | PostgreSQL 16+ (local server) | 5432 |
 
 ## Quick start (local)
 
@@ -30,10 +30,9 @@ python -m venv .venv
 npm install                                               # git hooks (Husky): pre-commit ruff, pre-push full checks
 cp .env.example .env                                      # set SECRET_KEY, the database URLs, DEMO_PASSWORD
 ```
-**PostgreSQL only.** Use an existing server, or Docker. On an existing server, run the SQL in
+**PostgreSQL only**, on a local server (there is no database container). Run the SQL in
 `deploy/postgres/initdb/01-roles-and-databases.sh` as the superuser. It creates the roles `agents_migrator`, `agents_app` and
-`agents_readonly`, and the databases `manufacturing_agents` and `manufacturing_agents_test`. With Docker, `docker compose up -d db`
-does the same on first start, on port 5433. Then:
+`agents_readonly`, and the databases `manufacturing_agents` and `manufacturing_agents_test`. Then:
 ```bash
 .venv/Scripts/python -m app.migrate              # alembic upgrade head (as agents_migrator)
 .venv/Scripts/python scripts/seed_system.py      # policies (idempotent)
@@ -55,18 +54,40 @@ container and builds the image.
 ## Docker
 
 ```bash
-docker compose up --build     # db (PostgreSQL 16) -> migrate (one-shot, agents_migrator) -> api (agents_app) on 127.0.0.1:8000
+docker compose up --build     # migrate (one-shot, agents_migrator) -> api (agents_app) on 127.0.0.1:8000
 ```
+There is no database container: both services connect to your local PostgreSQL at `host.docker.internal:5432`
+(override with `DB_HOST` / `DB_PORT`). Set `DB_APP_PASSWORD` and `DB_MIGRATOR_PASSWORD` in `.env`, and allow connections
+from the Docker network in `postgresql.conf` (`listen_addresses`) and `pg_hba.conf`.
 Then run agent-frontend with `API_UPSTREAM=http://host.docker.internal:8000`.
 
-## Using Claude as the LLM
-Two ways, both switched in `.env` with no code change (`LLM_PROVIDER=fixture` switches back):
-- **Claude API:** `LLM_PROVIDER=anthropic`, `ANTHROPIC_API_KEY`.
-- **Microsoft Foundry:** deploy Claude Opus 5.5 and Claude Haiku 5.5 in a Foundry resource, then set `LLM_PROVIDER=foundry`, `ANTHROPIC_FOUNDRY_API_KEY`, `ANTHROPIC_FOUNDRY_RESOURCE` (the resource name), and `LLM_MODEL_STRONG` / `LLM_MODEL_FAST` to the two deployment names.
+## Using Claude as the LLM (through the LiteLLM gateway)
+All Claude calls go through a self-hosted **LiteLLM gateway**: one Anthropic key, held only by the gateway, and a
+separate virtual key per agent with its own limits and budget. There is no direct-to-Anthropic path in the app and
+no silent fallback to one. Data sent to the models leaves the premises for Anthropic's API (see
+`docs/infrastructure/llm-security.md`, and OQ-18 before enabling).
 
-Tests always use the fixture provider. To measure real accuracy: `python -m app.platform.skill_eval --yes` (spends tokens).
-Details for either provider: The defaults are `claude-opus-5-5` for extraction and `claude-haiku-5-5` for classification. A daily budget cap (`LLM_DAILY_BUDGET_INR`) stops calls once it is reached. Outputs are validated against Pydantic schemas, and every number is checked against the source text. Consider OQ-18 (data residency for drawings and customer data) before enabling it.
+```bash
+cd ../litellm-gateway                     # the gateway is its own project (own compose + .env with the Foundry key)
+cp .env.example .env && python scripts/generate_secrets.py --write .env --backend-env ../agent-backend/.env
+# set LLM_UPSTREAM, the Foundry/Anthropic key, CLAUDE_*_MODEL and the limits in that .env; create its DB once (README)
+docker compose up -d
+cd ../agent-backend && LLM_MODE=gateway docker compose up -d   # api joins the shared llm-gateway network
+```
+- `LLM_MODE=mock` (default) uses deterministic rule-based extractors: no network, no cost. All unit tests use it.
+- Models are addressed by alias: `fast-model` (classification), `standard-model` (RFQ/quote extraction, drafting) and
+  `reasoning-model` (escalation only). Each skill declares its alias, allowed aliases, fallback and limits
+  (`docs/architecture/model-routing.md`).
+- Gateway tests against the real pinned LiteLLM image with a mock upstream (no tokens):
+  `../litellm-gateway/docker-compose.test.yml`, then `LITELLM_TEST_BASE_URL=http://127.0.0.1:4400 pytest tests/gateway`.
+- Real accuracy: `python -m app.platform.skill_eval --yes` with `LITELLM_EVAL_API_KEY` (spends tokens, needs approval).
+- Claude on **Microsoft Foundry**: set `LLM_UPSTREAM=foundry`, `ANTHROPIC_FOUNDRY_API_KEY`, `ANTHROPIC_FOUNDRY_RESOURCE`, and
+  the `CLAUDE_*_MODEL` values to your deployment names. It is a gateway setting; the app is unchanged.
+- `LLM_PROVIDER=anthropic|foundry` (direct access from the app) were removed; the app refuses to start with them.
+
+Setup and operation: `docs/infrastructure/litellm-setup.md`. Architecture: `docs/architecture/llm-gateway.md`.
 
 ## Documentation
 `docs/analysis` (requirements, RTM), `docs/architecture` (HLD/LLD, ADRs), `docs/database` (architecture, ERD, data dictionary,
-security, migrations, seeds, backup), `docs/implementation` (progress, next steps, testing status).
+security, migrations, seeds, backup), `docs/implementation` (progress, next steps, testing status), `docs/infrastructure` (LLM gateway setup, rate limits,
+security, monitoring, load testing).

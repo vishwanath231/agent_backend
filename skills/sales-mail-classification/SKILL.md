@@ -1,7 +1,7 @@
 ---
 id: SKL-SA-03
 name: sales-mail-classification
-version: 1.0.0
+version: 1.1.0
 description: Labels each inbound mail to the sales mailbox (enquiry, rfq, quote_reply, order_confirmation, complaint, other_business, noise) so only genuine enquiries become enquiry records.
 kind: instruction
 agents: [AG-02]
@@ -10,7 +10,11 @@ owner: Tech lead
 bindings:
   - capability: SALES.MONITOR_MAIL
     purpose: sales.classify_mail
-model_tier: fast
+model_alias: fast-model
+allowed_model_aliases: [fast-model, standard-model]
+fallback_aliases: [standard-model]
+max_output_tokens: 1024
+max_duration_s: 60
 output_model: app.agents.sales.extraction:Classification
 output_schema: schemas/classification.schema.json
 eval:

@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.errors import ToolError
@@ -103,25 +103,46 @@ def enqueue(
     return t
 
 
+def max_inflight_per_agent() -> int:
+    from app.core.config import get_settings
+
+    s = get_settings()
+    return s.worker_max_inflight_per_agent or max(1, s.worker_count - 1)
+
+
+def saturated_agents(db: Session) -> list[str]:
+    """Agents already at their in-progress cap: their queued tasks wait so another agent's work can be claimed.
+    The count is read without a lock, so it is a soft cap (a race can overshoot by the number of workers claiming
+    at the same instant); the gateway's per-key limits are the hard ceiling on model calls."""
+    cap = max_inflight_per_agent()
+    rows = db.execute(select(Task.agent_id, func.count(Task.id)).where(Task.status == "in_progress").group_by(Task.agent_id)).all()
+    return [a for a, n in rows if n >= cap]
+
+
 def _claim(worker_id: str) -> str | None:
+    """Claim the next runnable task. Fairness is work-conserving: tasks of agents below their in-progress cap are
+    preferred, so one agent's backlog cannot take every worker while another agent has work; when only saturated
+    agents have work, it is claimed anyway, so no worker sits idle."""
     with SessionLocal() as db:
-        q = (
+        busy = saturated_agents(db)
+        base = (
             select(Task)
             .where(Task.status.in_(["created", "retry_wait"]), or_(Task.not_before.is_(None), Task.not_before <= now()))
             .order_by(Task.priority.desc(), Task.created_at)
             .limit(10)
             .with_for_update(skip_locked=True)  # several workers/replicas never claim the same task
         )
-        for t in db.execute(q).scalars():
-            if controls.is_paused(db, t.agent_id, t.capability):
-                continue
-            t.status = "in_progress"
-            t.lease_owner = worker_id
-            t.lease_expires_at = now() + timedelta(seconds=2 * t.timeout_s)
-            t.attempts += 1
-            t.started_at = now()
-            db.commit()
-            return t.id
+        for q in ([base.where(Task.agent_id.not_in(busy)), base] if busy else [base]):
+            for t in db.execute(q).scalars():
+                if controls.is_paused(db, t.agent_id, t.capability):
+                    continue
+                t.status = "in_progress"
+                t.lease_owner = worker_id
+                t.lease_expires_at = now() + timedelta(seconds=2 * t.timeout_s)
+                t.attempts += 1
+                t.started_at = now()
+                db.commit()
+                return t.id
         db.rollback()
     return None
 
@@ -144,6 +165,7 @@ def run_task(task_id: str, worker_id: str = "inline") -> Task | None:
         spec = CAPABILITIES[task.capability]
         ctx = Ctx(db=db, task=task, agent_id=spec.agent_id, capability=task.capability, input=task.input or {},
                   trace_id=task.trace_id or current_trace_id())
+        retry_after_s: float = 0.0  # e.g. a gateway 429 retry-after, or LLM back-pressure
         try:
             env = spec.handler(ctx)
             env.task_id = task.id
@@ -151,7 +173,9 @@ def run_task(task_id: str, worker_id: str = "inline") -> Task | None:
         except ToolError as exc:
             db.rollback()
             task = db.get(Task, task_id)
-            retryable = exc.extra.get("retryable", exc.code in {"MAIL_UNAVAILABLE", "ERP_UNAVAILABLE", "PEER_TIMEOUT", "LLM_UNAVAILABLE"})
+            retryable = exc.extra.get("retryable", exc.code in {"MAIL_UNAVAILABLE", "ERP_UNAVAILABLE", "PEER_TIMEOUT", "LLM_UNAVAILABLE",
+                                                                "LLM_RATE_LIMITED", "LLM_BACKPRESSURE"})
+            retry_after_s = float(exc.extra.get("retry_after_s") or 0)
             env = fail(spec.agent_id, task.capability, exc.code, exc.detail, retryable=retryable)
             env.task_id = task.id
         except Exception as exc:  # noqa: BLE001
@@ -165,7 +189,8 @@ def run_task(task_id: str, worker_id: str = "inline") -> Task | None:
 
         skills.persist_unsaved(db)  # traces of skill executions that failed before a rollback
         if env.status == "failed" and env.error and env.error.retryable and task.attempts < task.max_attempts:
-            backoff = min(60, 2 ** task.attempts) + random.uniform(0, 1)
+            # exponential backoff with jitter, never sooner than the provider/gateway asked (capped at 10 minutes)
+            backoff = max(min(60, 2 ** task.attempts), min(retry_after_s, 600)) + random.uniform(0, 1)
             task.status = "retry_wait"
             task.not_before = now() + timedelta(seconds=backoff)
             task.error = env.error.model_dump()

@@ -1,7 +1,7 @@
 ---
 id: SKL-SA-07
 name: sales-reply-intent
-version: 1.0.0
+version: 1.1.0
 description: Classifies a customer's reply to a sent quotation (accept, negotiate, question, reject, out_of_office, other) and, for a rejection, suggests a lost reason from the SKL-SA-08 taxonomy for a person to confirm.
 kind: instruction
 agents: [AG-02]
@@ -11,7 +11,11 @@ bindings:
   - capability: SALES.MONITOR_MAIL
     purpose: sales.reply_intent
 includes: [SKL-SA-08]
-model_tier: fast
+model_alias: fast-model
+allowed_model_aliases: [fast-model, standard-model]
+fallback_aliases: [standard-model]
+max_output_tokens: 1024
+max_duration_s: 60
 output_model: app.agents.sales.extraction:Intent
 output_schema: schemas/intent.schema.json
 eval:

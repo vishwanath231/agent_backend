@@ -142,7 +142,23 @@ class AgentRun(Base):
     error: Mapped[str | None] = mapped_column(Text)
     trace_id: Mapped[str | None] = mapped_column(String(40))
     skills: Mapped[list | None] = mapped_column(default=None)  # ["SKL-SA-02@1.0.0", ...] prompt version (P-02 §15)
+    # LLM gateway (docs/architecture/llm-gateway.md): routing + attribution. `model` is the model that ANSWERED
+    # (from the gateway), `model_alias` what the routing policy asked for.
+    model_alias: Mapped[str | None] = mapped_column(String(40))
+    skill_id: Mapped[str | None] = mapped_column(String(12), index=True)
+    correlation_id: Mapped[str | None] = mapped_column(String(60))
+    gateway_call_id: Mapped[str | None] = mapped_column(String(64))
+    route: Mapped[str | None] = mapped_column(String(20))  # primary | fallback | escalation
+    routed_from: Mapped[str | None] = mapped_column(String(40))  # alias that failed / was escalated from
+    retries: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    error_category: Mapped[str | None] = mapped_column(String(40))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+    __table_args__ = (
+        Index("ix_agent_runs_created_at", "created_at"),  # budget sum + usage windows
+        CheckConstraint("route IS NULL OR route IN ('primary', 'fallback', 'escalation')", name="route"),
+        CheckConstraint("retries >= 0", name="retries"),
+    )
 
 
 class SkillExecution(Base):
