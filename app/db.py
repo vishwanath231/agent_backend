@@ -47,7 +47,7 @@ TABLE_SCHEMAS: dict[str, str] = {
     "agent_controls": "agent_runtime", "skill_controls": "agent_runtime", "skill_executions": "agent_runtime",
     "job_locks": "agent_runtime",
     # integration: mail, threads, outbox events, idempotent external executions, API idempotency keys
-    "mail_messages": "integration", "conversation_threads": "integration", "events": "integration",
+    "mail_messages": "integration", "mail_connections": "integration", "conversation_threads": "integration", "events": "integration",
     "executions": "integration", "idempotency_keys": "integration",
     # platform: notifications, document/artifact metadata, business-id sequences
     "notifications": "platform", "artifacts": "platform", "sequences": "platform",

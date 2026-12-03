@@ -2,6 +2,37 @@
 
 Only results that were actually executed are recorded here.
 
+## Gateway live on manufacturing_agents: 04-Dec-2026
+```
+setup-db.sh (user, as postgres) → role litellm_gateway owns schema litellm in manufacturing_agents (0 tables)
+run-local.sh first start → migrations applied; readiness {"status":"healthy","db":"connected"}
+  122 tables in schema litellm, 0 LiteLLM tables in public; agents_app SELECT on litellm."LiteLLM_VerificationToken" → permission denied
+provision-keys.sh → team + 5 identities created; --check → 0 drift
+sales / procurement keys: /v1/models → 200 (3 aliases); sales key on /key/list → 403; unknown key → 401   (no model calls, 0 tokens)
+```
+**Not yet run:** a model call through the running gateway, and the app with `LLM_MODE=gateway`.
+
+## Gateway without Docker, one database, no Redis: 03-Dec-2026
+```
+native LiteLLM 1.112.1 (.venv, Windows, Python 3.14) against scratch schema litellm_trial in manufacturing_agents_test:
+  readiness {"status":"healthy","db":"connected"}; 122 tables in the schema, 0 new in public; scratch schema dropped after
+  start-up: 464 s with migrations (prisma migrate deploy ~3 min even with none pending), 240 s with DISABLE_SCHEMA_UPDATE
+harness (pinned image, 1 worker, no Redis, PG with manufacturing_agents + schema litellm):
+  init twice + isolation check → "litellm_gateway owns schema litellm, has no access to sales"
+  pytest tests/gateway → 17 passed, 2 skipped (one earlier run: 1 transient IntegrityError in a fixture, concurrent session on the _test DB)
+  key rpm_limit=3: 3 of 8 calls allowed; key max_parallel_requests=2: 2 of 6 concurrent allowed (exact; was 6/8 and 4/6 with 2 workers + Redis)
+pytest -q --ignore=tests/gateway → 184 passed (388 s); ruff check (backend + gateway scripts) → All checks passed
+```
+**Found while testing:**
+- `pip install litellm[proxy]` does not install `prometheus_client`, which the `prometheus` callback needs. Start-up failed (ModuleNotFoundError) until it was installed; the README now lists it.
+- The trial processes left orphaned Prisma query engines holding `agents_migrator` connections. These caused "too many connections" in the next test run. Both were stopped.
+
+**Not run:** `init-litellm-db.sh` on the host server and a gateway start against `manufacturing_agents` itself. Both need the PostgreSQL superuser password, which the user must enter.
+
+## Gateway split into ../litellm-gateway: 03-Dec-2026
+Harness rebuilt from the new folder: `tests/gateway` 17 passed, 2 skipped. Both compose projects validate, with a per-service secret audit. Free `verify_models.py` against Foundry from the new `.env`: key accepted; Foundry has no Models API (HTTP 404), so `--probe` stays the check.
+Full suite: the first run gave 174 passed and 3 setup errors (`RuntimeError`, including in `test_xwf01_scenario`). Another session edited `tests/test_skills.py` during that run. A re-run with no other changes gave **177 passed**. `ruff check` (both projects) passed.
+
 ## Microsoft Foundry upstream for the gateway: 03-Dec-2026
 ```
 harness HARNESS_UPSTREAM=foundry (LiteLLM azure_ai → mock at /anthropic/v1/messages, x-api-key)
@@ -11,7 +42,7 @@ tests/test_llm_gateway.py + test_skills.py → 84 passed (incl. production refus
 real resource rg-claudeagentapi-resource: POST /anthropic/v1/messages without a key → 401 (reachable; no key used)
 ```
 **LIVE (later the same day):** with the user's key in `.env`, `verify_models.py --probe` (run as above) answered OK for all three aliases: fast → `claude-haiku-5-5`, standard and reasoning → `claude-opus-5-5`. That is 3 calls, 30 input and 3 output tokens. The responses report `inference_geo: global` (Global Standard deployment; relevant to OQ-18).
-**Not yet live:** structured output, tools, streaming and the agent flows through the gateway on Foundry. They are mock-verified only; the gateway itself is not started (needs the `litellm_gateway` DB).
+**Not yet live:** structured output, tools, streaming and the agent flows through the gateway on Foundry. They are mock-verified only; the gateway is not yet started against `manufacturing_agents` (needs `init-litellm-db.sh` as superuser).
 
 ## LiteLLM gateway (ADR-016): 03-Dec-2026
 ```
@@ -29,6 +60,14 @@ load_test.py 10/25/50/100 concurrent tasks (mock, 800 ms) → docs/infrastructur
 ```
 First full run: 7 failures. Two `test_postgres.py` concurrency tests failed because the new per-agent claim cap left workers idle when only one agent had work; claiming is now work-conserving. Five `test_skills.py` tests asserted the old `1.0.0` versions and `model_tier`; they were updated for the 1.1.0 skills.
 **Not run:** any call to the live Anthropic API (no key; `tests/gateway/test_live_smoke.py` needs `LITELLM_LIVE_SMOKE=I_APPROVE_SPEND`), `verify_models.py` against the account, and `docker compose --profile gateway up` against the host PostgreSQL (needs the `litellm_gateway` DB, which needs superuser credentials).
+
+## Outlook mailbox (B-04, PROPOSED) run: 03-Dec-2026
+`ruff check .` clean; `python -m app.migrate check` clean after migration 0011; `pytest -q` 184 passed, 19 skipped
+(gateway tests, no gateway running) in 259 s on the local PostgreSQL test database, including the 7 new
+`tests/test_outlook.py` tests. They run against a fake Microsoft identity + Graph server (`httpx.MockTransport`): no
+network, no real account. Not yet run against a real outlook.com mailbox (needs the Entra app registration).
+An earlier full run in this session failed for an unrelated reason: another `pytest tests/gateway` run was emptying
+the same `_test` database at the same time. Run one suite at a time against a given test database.
 
 ## Usage API run: 03-Dec-2026
 `ruff check .` clean; `pytest -q` 136 passed (292 s) on the local PostgreSQL test database, including the 4 new `tests/test_usage.py` tests.
@@ -71,6 +110,7 @@ Environment: temporary SQLite per session, `LLM_PROVIDER=fixture`, `MAIL_MODE=si
 | File | Tests | What it covers |
 |---|---|---|
 | `tests/test_units.py` | 16 | PR sizing; RM formula; cost and margin (411.90 / 21.99%); quote and GST totals; landed 294; scoring 93.81 / 63.73 / 80.00; no-history neutrality; credit terms; OTD 93.94%; bands B1/B2/B3 at 25,000 / 25,000.01 / 10,00,000 / 10,00,001; envelope never-invent rules; number grounding; INR grouping; Mon–Sat business days; audit-chain tamper detection |
+| `tests/test_outlook.py` | 7 | Outlook/Graph adapter: authorize URL with PKCE (S256) and login hint, single-use state, account pinned to `OUTLOOK_EMAIL`, refresh token stored encrypted, history before connecting never ingested, replies filed with their thread (purchase), delta link resume, refresh-token rotation, send needs `MAIL_MODE=outlook` + `ALLOW_EXTERNAL_SEND` + `MAIL_ALLOWED_RECIPIENTS`, threaded reply with attachment, failed final send = `SEND_UNCERTAIN` (not retried), RBAC, JOB-01 no-op when off |
 | `tests/test_usage.py` | 4 | Usage API: totals, failed %, IST day buckets (00:10 IST lands on the IST day), top-4 features + "other", agent/model shares, per-task run grouping with filters and paging, RBAC (sales_exec 403), `days` validation |
 | `tests/test_xwf01_scenario.py` | 1 | The whole Chapter 13 XWF-01 flow through the API (see below) plus the WF-04 delay and duplicate-delay suppression |
 | `tests/test_skills.py` | 26 | Discovery and clean check; front-matter-only loading; invalid metadata (5); unsafe skills (EXEC tool, wider than agent allowlist, unknown tool, missing section, undeclared file, digits in template, duplicate id); schema contract; selection right/wrong agent, unknown, major-version refusal; prompt composition + progressive loading + includes + cap; structured-output contract; template missing value / path escape / agent mismatch; tool scope deny + trace; failed trace kept after rollback; lost-reason taxonomy = code; recommendation style; injection backstop; eval datasets; admin disable/enable (RBAC, reason, 409 for required, SKILL_DISABLED fails visibly, audit); sales e2e (SA-02…SA-08, JOB-02 follow-up, reply intent, lost analysis); procurement e2e (PR-02/03/04/06, JOB-03 reminder, injection conflict) |

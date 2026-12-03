@@ -8,7 +8,7 @@ The model-call path is the bottleneck. Everything else in the app (PostgreSQL, t
 4. What is the real ceiling? It is the provider's, not ours.
 
 ## Method
-`scripts/llm_load_test.py` drives the **real app client** (admission control, retries, error mapping) through the **real pinned LiteLLM** (key and team limits in Redis, spend logs in PostgreSQL) to the **mock Anthropic upstream**, with a fixed latency per call. It spends no tokens, and it refuses to run if the upstream is not the mock, unless `--i-know-this-spends-money` is given.
+`scripts/llm_load_test.py` drives the **real app client** (admission control, retries, error mapping) through the **real pinned LiteLLM** (key and team limits in the one gateway process's memory, spend logs in PostgreSQL) to the **mock Anthropic upstream**, with a fixed latency per call. It spends no tokens, and it refuses to run if the upstream is not the mock, unless `--i-know-this-spends-money` is given.
 
 - Each simulated task makes the calls a real task makes: one `fast-model` classification, then one `standard-model` extraction. Tasks alternate between AG-02 and AG-04.
 - All N tasks start at the same instant, which is the worst-case burst: a mailbox sync delivering N mails at once.

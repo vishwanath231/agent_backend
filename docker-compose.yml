@@ -12,9 +12,11 @@
 #   agents_app             `api` service: DML only, cannot alter schema or rewrite audit.audit_log
 #   agents_readonly        reporting / support
 #
-# LLM gateway: a separate project, ../litellm-gateway (docs/infrastructure/litellm-setup.md). With LLM_MODE=gateway
-# the api calls http://litellm:4000 on the shared internal Docker network `llm-gateway`, using only its two agent
-# virtual keys. LLM_MODE=mock (default) needs no gateway. Either project may be started first.
+# LLM gateway: a separate project, ../litellm-gateway, run WITHOUT Docker on the host (run-local.sh; storage = schema
+# `litellm` in this same manufacturing_agents database; docs/infrastructure/litellm-setup.md). With LLM_MODE=gateway
+# the api container calls it at LITELLM_DOCKER_BASE_URL (default http://host.docker.internal:4000), using only its two
+# agent virtual keys; the gateway must then listen where Docker can reach it (LITELLM_HOST in the gateway's .env).
+# LLM_MODE=mock (default) needs no gateway.
 
 services:
   migrate:
@@ -37,7 +39,6 @@ services:
       LITELLM_EVAL_API_KEY: ""
       LITELLM_ADMIN_API_KEY: ""
       LITELLM_DB_PASSWORD: ""
-      LITELLM_REDIS_PASSWORD: ""
     extra_hosts:
       - "host.docker.internal:host-gateway"
     command: ["python", "-m", "app.migrate"]
@@ -62,7 +63,7 @@ services:
       DB_APP_PASSWORD: ""
       # LLM: the API holds only the two agent virtual keys. Never the provider key or the gateway master key.
       LLM_MODE: ${LLM_MODE:-mock}
-      LITELLM_BASE_URL: http://litellm:4000
+      LITELLM_BASE_URL: ${LITELLM_DOCKER_BASE_URL:-http://host.docker.internal:4000}
       ANTHROPIC_API_KEY: ""
       ANTHROPIC_FOUNDRY_API_KEY: ""
       LITELLM_MASTER_KEY: ""
@@ -70,10 +71,8 @@ services:
       LITELLM_DEV_API_KEY: ""
       LITELLM_EVAL_API_KEY: ""
       LITELLM_DB_PASSWORD: ""
-      LITELLM_REDIS_PASSWORD: ""
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    networks: [default, llm-gateway]
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -82,12 +81,6 @@ services:
     volumes:
       - app-data:/data
     restart: unless-stopped
-
-networks:
-  default: {}
-  llm-gateway:
-    name: llm-gateway                    # shared with ../litellm-gateway (same name and settings there)
-    internal: true
 
 volumes:
   app-data:

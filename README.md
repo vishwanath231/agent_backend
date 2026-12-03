@@ -68,17 +68,17 @@ no silent fallback to one. Data sent to the models leaves the premises for Anthr
 `docs/infrastructure/llm-security.md`, and OQ-18 before enabling).
 
 ```bash
-cd ../litellm-gateway                     # the gateway is its own project (own compose + .env with the Foundry key)
-cp .env.example .env && python scripts/generate_secrets.py --write .env --backend-env ../agent-backend/.env
-# set LLM_UPSTREAM, the Foundry/Anthropic key, CLAUDE_*_MODEL and the limits in that .env; create its DB once (README)
-docker compose up -d
-cd ../agent-backend && LLM_MODE=gateway docker compose up -d   # api joins the shared llm-gateway network
+cd ../litellm-gateway                     # its own project and .env (Foundry key); runs without Docker
+# one-time setup in its README: .venv, .env + secrets, init-litellm-db.sh (role + schema `litellm` in manufacturing_agents)
+./run-local.sh                            # 127.0.0.1:4000; one process, no Redis
+./provision-keys.sh                       # second terminal, once ready
+# then here: LLM_MODE=gateway and LITELLM_BASE_URL=http://127.0.0.1:4000 in .env, and start the API
 ```
 - `LLM_MODE=mock` (default) uses deterministic rule-based extractors: no network, no cost. All unit tests use it.
 - Models are addressed by alias: `fast-model` (classification), `standard-model` (RFQ/quote extraction, drafting) and
   `reasoning-model` (escalation only). Each skill declares its alias, allowed aliases, fallback and limits
   (`docs/architecture/model-routing.md`).
-- Gateway tests against the real pinned LiteLLM image with a mock upstream (no tokens):
+- Gateway tests against the pinned LiteLLM image (Docker test harness only) with a mock upstream (no tokens):
   `../litellm-gateway/docker-compose.test.yml`, then `LITELLM_TEST_BASE_URL=http://127.0.0.1:4400 pytest tests/gateway`.
 - Real accuracy: `python -m app.platform.skill_eval --yes` with `LITELLM_EVAL_API_KEY` (spends tokens, needs approval).
 - Claude on **Microsoft Foundry**: set `LLM_UPSTREAM=foundry`, `ANTHROPIC_FOUNDRY_API_KEY`, `ANTHROPIC_FOUNDRY_RESOURCE`, and

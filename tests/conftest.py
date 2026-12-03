@@ -42,6 +42,8 @@ os.environ.update({
     # gateway credentials from a developer .env never reach the unit tests (gateway tests set their own)
     "LITELLM_SALES_API_KEY": "", "LITELLM_PROCUREMENT_API_KEY": "", "LITELLM_EVAL_API_KEY": "", "LITELLM_DEV_API_KEY": "",
     "LITELLM_MASTER_KEY": "",
+    # a developer's Outlook connection never reaches the unit tests (test_outlook.py sets its own fake one)
+    "OUTLOOK_ENABLED": "false", "OUTLOOK_CLIENT_ID": "", "OUTLOOK_CLIENT_SECRET": "", "OUTLOOK_EMAIL": "", "MAIL_ALLOWED_RECIPIENTS": "",
 })
 
 import pytest  # noqa: E402

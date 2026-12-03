@@ -12,6 +12,7 @@ from datetime import timedelta
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from app.core.config import get_settings
 from app.core.timeutil import IST, aware, now, today_ist
 from app.db import SessionLocal
 from app.models.platform import Approval, JobLock
@@ -26,6 +27,22 @@ class Job:
     every_s: int | None  # interval jobs
     at_ist: tuple[int, int] | None  # daily jobs (hh, mm) IST
     fn: Callable[[], str]
+
+
+def j_mail_poll() -> str:
+    """JOB-01: Outlook mailbox poll (PROPOSED, B-04). A no-op unless OUTLOOK_ENABLED and a mailbox is connected."""
+    from app.platform import outlook
+
+    if not outlook.configured():
+        return "outlook not enabled"
+    with SessionLocal() as db:
+        try:
+            detail = outlook.poll(db)
+        except Exception:
+            db.commit()  # keep last_error / status on the connection row
+            raise
+        db.commit()
+    return detail
 
 
 def j_followups() -> str:
@@ -150,6 +167,7 @@ def j_retention() -> str:
 
 
 JOBS = [
+    Job("JOB-01", "mail poll (Outlook)", get_settings().outlook_poll_seconds, None, j_mail_poll),
     Job("JOB-02", "follow-ups due", 900, None, j_followups),
     Job("JOB-03", "RFQ due watcher", 3600, None, j_rfq_due),
     Job("JOB-04", "PO ETA check", None, (7, 0), j_po_eta),
@@ -162,7 +180,7 @@ JOBS = [
     Job("JOB-12", "lease recovery / peer timeouts", 60, None, j_leases),
     Job("JOB-13", "retention", None, (2, 0), j_retention),
 ]
-# JOB-01 (mail poll) is not needed for the simulator/.eml path; a Gmail adapter would register it (DP-03).
+# JOB-01 polls the Outlook mailbox when one is connected; the simulator/.eml path needs no poll.
 # JOB-09 (retrieval index refresh) is not built: similar-quote retrieval SA-FR-31 is P3/PROPOSED.
 
 

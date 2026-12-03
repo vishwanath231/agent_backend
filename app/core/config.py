@@ -32,14 +32,34 @@ class Settings(BaseSettings):
 
     # Execution safety. Outbound mail goes to the in-app simulator outbox unless this is "smtp"
     # AND allow_external_send is true. No real external writes happen by default.
-    mail_mode: str = "simulator"  # simulator | smtp
+    mail_mode: str = "simulator"  # simulator | smtp | outlook
     allow_external_send: bool = False
+    # Recipients an external send may reach: comma-separated addresses and/or "@domain" entries. Outside production an
+    # external send (smtp/outlook) is refused while this is empty, so a dev run cannot mail real customers or suppliers.
+    mail_allowed_recipients: str = ""
     smtp_host: str = ""
     smtp_port: int = 587
     smtp_user: str = ""
     smtp_password: str = ""
     smtp_from_sales: str = "sales@company.example"
     smtp_from_purchase: str = "purchase@company.example"
+    # Outlook / Microsoft Graph mailbox (PROPOSED, B-04 / DP-03), delegated OAuth for one account (e.g. outlook.com with
+    # tenant "consumers"). Inbound: JOB-01 polls OUTLOOK_MAIL_FOLDER for mail that arrives after connecting. Outbound
+    # goes through Graph only when MAIL_MODE=outlook AND ALLOW_EXTERNAL_SEND=true. The refresh token is stored encrypted.
+    outlook_enabled: bool = False
+    outlook_client_id: str = ""
+    outlook_client_secret: SecretStr = SecretStr("")
+    outlook_tenant_id: str = "consumers"
+    outlook_authority: str = ""  # default https://login.microsoftonline.com/<tenant>
+    outlook_redirect_uri: str = "http://localhost:8000/auth/outlook/callback"
+    outlook_graph_base_url: str = "https://graph.microsoft.com/v1.0"
+    outlook_scopes: str = "User.Read Mail.ReadWrite Mail.Send"  # offline_access is always added (refresh token)
+    outlook_email: str = ""  # the account that must sign in; another account is refused
+    outlook_mail_folder: str = "inbox"  # well-known name (inbox) or the display name of a top-level folder
+    outlook_inbound_mailbox: str = "sales"  # sales|purchase for new conversations; replies follow their thread
+    outlook_poll_seconds: int = 60
+    frontend_url: str = "http://localhost:5173"  # where the OAuth callback returns the browser
+
     erp_mode: str = "fixture"  # fixture | live (live adapter not implemented: DP-01/DP-02)
 
     # LLM access (docs/architecture/llm-gateway.md). Two modes, chosen explicitly:
@@ -49,7 +69,7 @@ class Settings(BaseSettings):
     # failure is an error, never a silent switch to another route.
     llm_mode: str = ""  # mock | gateway ("" = derived from the deprecated LLM_PROVIDER, see _check_llm)
     llm_provider: str = ""  # DEPRECATED: fixture -> LLM_MODE=mock; anthropic/foundry are refused (use the gateway)
-    litellm_base_url: str = "http://litellm:4000"
+    litellm_base_url: str = "http://127.0.0.1:4000"
     litellm_sales_api_key: SecretStr = SecretStr("")        # AG-02 virtual key
     litellm_procurement_api_key: SecretStr = SecretStr("")  # AG-04 virtual key
     litellm_eval_api_key: SecretStr = SecretStr("")         # skill_eval --yes
@@ -125,7 +145,7 @@ def _check_llm(s: Settings) -> None:
     if s.llm_mode != "gateway":
         return
     if not s.litellm_base_url.startswith(("http://", "https://")):
-        raise RuntimeError("LLM_MODE=gateway needs LITELLM_BASE_URL (e.g. http://litellm:4000)")
+        raise RuntimeError("LLM_MODE=gateway needs LITELLM_BASE_URL (e.g. http://127.0.0.1:4000)")
     if "api.anthropic.com" in s.litellm_base_url:
         raise RuntimeError("LITELLM_BASE_URL points at Anthropic directly; it must be the internal LiteLLM gateway")
     missing = [n for n, v in (("LITELLM_SALES_API_KEY", s.litellm_sales_api_key), ("LITELLM_PROCUREMENT_API_KEY", s.litellm_procurement_api_key))

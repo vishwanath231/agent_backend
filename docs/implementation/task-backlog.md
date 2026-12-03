@@ -7,7 +7,7 @@ Priority: P0 = before any pilot with real mail; P1 = before production; P2 = imp
 | B-01 | Evaluate the Claude provider on a sample of real (anonymised) enquiries and supplier quotes; tune prompts; record accuracy | P0 | NOT STARTED | DP-05, OQ-18, OQ-19 |
 | B-02 | Red-team prompt-injection tests with the Claude provider | P0 | NOT STARTED | SA-FR-28, PR-FR-31 |
 | B-03 | Attachment malware scanning before parsing | P0 | NOT STARTED | DP-16 |
-| B-04 | Live mailbox adapter (Graph/Gmail/IMAP) with least-privilege OAuth | P0 | BLOCKED | DP-03, OQ-04 |
+| B-04 | Live mailbox adapter (Graph/Gmail/IMAP) with least-privilege OAuth | P0 | PARTIAL: Outlook/Graph adapter built and tested against a fake Graph (PROPOSED); Gmail/IMAP not built; production mailboxes still need OQ-04 | DP-03, OQ-04 |
 | B-05 | Build and smoke-test the Docker image; compose up; healthcheck | P0 | NOT STARTED | Docker daemon was unavailable |
 | B-06 | Automated tests: AP-DEL-COMMIT (TC-SA-17), AP-DISC, credit hold (SA-BR-04), follow-up send, unapproved supplier selection (B3), FX quote, scanned PDF, reminders, lost stage | P1 | NOT STARTED | RTM gaps |
 | B-07 | Frontend tests (component + Playwright e2e for the Chapter 13 path) | P1 | NOT STARTED | |

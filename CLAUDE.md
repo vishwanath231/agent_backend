@@ -23,7 +23,9 @@ This repository is the **backend service** only. The React console is a separate
 - `skills/`: runtime business skills (SKL-SA/PR/PL, one folder per `SKILL.md`), loaded by `app/platform/skills.py`.
 - `.claude/skills/`: development skills for Claude Code and engineers. The app never loads these.
 - `docs/`: analysis, architecture (ADRs), database, implementation tracking, infrastructure (LLM gateway).
-- The LiteLLM gateway is a **separate project**, `../litellm-gateway` (own compose, own `.env` holding the upstream key).
+- The LiteLLM gateway is a **separate project**, `../litellm-gateway` (runs natively, no Docker; own `.env` holding the upstream key).
+  It stores its tables in schema `litellm` of this database (role `litellm_gateway`); that schema is not ours: no Alembic model,
+  no migration, no grant to the app roles. No Redis: exactly one gateway process.
   Never move the provider key or master key back here; this repo holds only `LLM_MODE`, `LITELLM_BASE_URL` and agent keys.
 - `deploy/postgres/initdb/`: roles and databases for a fresh PostgreSQL volume.
 

@@ -22,7 +22,7 @@ The application runs end to end: backend API with workers and scheduler, AG-02 a
 | Execution service (idempotent sends, simulator/SMTP gate) | TESTED | SMTP path not exercised (by design: no real sends) |
 | Mail ingest/threading, .eml upload | TESTED (ingest) | .eml endpoint not tested |
 | LLM: mock mode (`LLM_MODE=mock`, deterministic fixture extractors) | TESTED | default; all unit tests |
-| LLM gateway: LiteLLM v1.112.1 (ADR-016) — config, keys, DB init, Redis, compose profile, provisioner | TESTED against the real pinned image with a mock Anthropic upstream | `tests/gateway` 17 passed; **no live Anthropic call** (no key in this environment) |
+| LLM gateway: LiteLLM v1.112.1 (ADR-016) — config, keys, DB init (schema `litellm` in `manufacturing_agents`), native launcher, provisioner; no Redis | TESTED against the pinned image (harness) with a mock upstream; native start verified on a test DB schema; Foundry probe live | `tests/gateway` 17 passed; agent flows not yet run live |
 | LLM client (`llm_client.py`): per-agent keys, admission control, bounded retries, retry-after, error taxonomy, streaming, tools | TESTED (unit, 57 + gateway, 17) | |
 | Model routing (`model_routing.py`, skill front matter): aliases, fallback (stronger only), escalation (off) | TESTED | Extraction moved Opus → Sonnet: PROPOSED until a live eval |
 | LLM observability: `agent_runs` attribution (0010), `/api/v1/llm/gateway`, `/api/v1/llm/stats`, `/metrics` | TESTED | Console screen for these: not yet built (frontend repository) |
@@ -91,7 +91,10 @@ The application runs end to end: backend API with workers and scheduler, AG-02 a
 - **New:**
   - `../litellm-gateway/`: config, `keys.yaml`, the idempotent DB init script, provisioner, secret generator, model check, start script, load test and mock upstream.
   - `../litellm-gateway/docker-compose.test.yml` (test harness).
-  - The gateway is a separate project, `../litellm-gateway` (own compose and `.env`, shared internal network `llm-gateway`). It was split out of this repository on 03-Dec-2026 at the user's request.
+  - The gateway is a separate project, `../litellm-gateway`. It was split out of this repository on 03-Dec-2026 at the user's request, and later the same day changed at the user's request:
+    - it runs natively (`run-local.sh`, no Docker);
+    - it shares `manufacturing_agents` (schema `litellm`, role `litellm_gateway`);
+    - it has no Redis: one process, with key limits measured exact.
   - `app/platform/llm_client.py`, `model_routing.py`, `app/api/llm.py`.
   - Migration `0010_llm_gateway_attribution`, applied to the dev DB.
   - Docs: `docs/architecture/llm-gateway.md`, `model-routing.md`, `docs/infrastructure/*`.
@@ -103,6 +106,6 @@ The application runs end to end: backend API with workers and scheduler, AG-02 a
   - Provisioner key rotation deleted the new key (it compared the raw key with the stored hash). It also trusted `/key/info`, which LiteLLM answers from a stale cache for deleted keys. It now uses the SHA-256 token and `/key/list`.
 - **Not verified (blocked):**
   - live Anthropic calls and model availability (no API key);
-  - the real `litellm_gateway` database on the host server (no PostgreSQL superuser credentials here; the script was verified in a disposable PostgreSQL 18 container, twice);
-  - a full gateway start against the host server, for the same reason.
+  - role `litellm_gateway` and schema `litellm` on the host server: they need the PostgreSQL superuser, which is not available here. The script was verified in the harness PostgreSQL 18, twice, together with the isolation check.
+  - a gateway start against `manufacturing_agents` itself, for the same reason. The native start was verified against a scratch schema in `manufacturing_agents_test`: 122 tables in the schema, none in `public`, readiness healthy. The scratch schema was then dropped.
 
