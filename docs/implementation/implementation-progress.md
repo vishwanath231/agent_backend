@@ -1,6 +1,6 @@
 # Implementation progress
 
-_Last updated: 03-Dec-2026_
+_Last updated: 04-Dec-2026 (Stage 1 of the review plan, branch `feat/stage1-governance`)_
 
 ## Summary
 The application runs end to end: backend API with workers and scheduler, AG-02 and AG-04, peer stubs, and the React UI. The full Chapter 13 cross-agent scenario and 14 failure/safety paths pass as automated tests. It is **not production-ready**: external integrations are fixtures or simulators, Claude (now reached only through the LiteLLM gateway, ADR-016) has not been called live or evaluated on real data, there is no AV scanning, and the Docker image has not been built (see `next-steps.md`).
@@ -109,3 +109,14 @@ The application runs end to end: backend API with workers and scheduler, AG-02 a
   - role `litellm_gateway` and schema `litellm` on the host server: they need the PostgreSQL superuser, which is not available here. The script was verified in the harness PostgreSQL 18, twice, together with the isolation check.
   - a gateway start against `manufacturing_agents` itself, for the same reason. The native start was verified against a scratch schema in `manufacturing_agents_test`: 122 tables in the schema, none in `public`, readiness healthy. The scratch schema was then dropped.
 
+
+## Stage 1 of the review plan (04-Dec-2026)
+| Item | Status | Notes |
+|---|---|---|
+| 1.1 order confirmation defect (M-04) | TESTED | `confirm_demand` rewritten; 8 regression tests |
+| 1.2 customer follow-up governance (S-2, F-01) | TESTED | AP-FUP-SEND, content version + hash, authorisation record (ADR-017); migration 0012; UI-SA-08 editor updated (not UI-tested) |
+| 1.4 supplier reminders and delay follow-ups (S-3, F-02, M-02, M-03) | TESTED | `procurement.supplier_followups` (migration 0013), AP-SUP-FUP-SEND, JOB-03 reconciliation; no UI yet (Stage 3c) |
+| 1.6 finance audit read (F-04, M-09) | TESTED | backend + mock mirror |
+| Approval engine: matrix `requester_may_approve`, decision `roles`/`basis`, shared `can_decide` | TESTED | P-04 §5.2 |
+| 1.3 SLA (M-01) and 1.5 UAT control tests (M-12) | NOT STARTED | moved to Stage 2 with the other "correctness at volume" items |
+Database: 56 tables in 9 schemas (54 + `integration.mail_connections` from the Outlook branch + `procurement.supplier_followups`), Alembic head `0013_supplier_followups`. The dev database must be migrated (`python -m app.migrate`) before the API starts on this branch.

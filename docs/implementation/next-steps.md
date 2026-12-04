@@ -18,3 +18,13 @@ In order:
 - Read `CLAUDE.md`, then this file and `implementation-progress.md`.
 - `docker compose up -d db` (port 5433), then `cd backend && .venv/Scripts/python -X utf8 -m pytest -q` should report the count in `testing-status.md` (PostgreSQL only; needs `TEST_DATABASE_URL`, read from `../.env`); `python -m app.migrate check` → no drift; `python scripts/verify_database.py` → 16/16; `python -m app.platform.skills check` should report 18 skills, 0 errors.
 - Use `tests/conftest.py::dump()` to print recent tasks and workflows when debugging a flow.
+
+## Review of 04-Dec-2026
+A requirements, architecture and UI review is in `docs/review/` (start with `README.md`). It proposes a staged plan (`docs/review/implementation-optimization-plan.md`) and lists stakeholder decisions S-1…S-10 that should be answered before the items above are re-prioritised. No code was changed by the review.
+
+## After Stage 1 (04-Dec-2026)
+Stage 1 is on branches `feat/stage1-governance` (agent-backend, agent-frontend), both based on the unmerged `feat/outlook-mail` branches. Nothing is committed yet. Next:
+1. Review and commit Stage 1. (Dev database migrated to 0013 and verified 16/16 on 04-Dec-2026.)
+2. UAT with the Sales Head (follow-up approval flow, A-S2-1) and the Purchase Manager (A-S3-1, A-S3-2).
+3. Stage 2 (`docs/review/implementation-optimization-plan.md`): S-5 policy governance (moved first), SLA (M-01), aggregate dashboard KPIs (M-10), daily summaries (M-05), send-window enforcement (S-8 / P-01 §11), UAT control tests (M-12).
+4. Stage 3c must add the supplier follow-up UI (RFQ "Reminders" tab, delay pack "Send follow-up"). The API exists and is tested.

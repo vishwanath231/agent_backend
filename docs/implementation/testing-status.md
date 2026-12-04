@@ -2,6 +2,81 @@
 
 Only results that were actually executed are recorded here.
 
+## Stage 1 verification (2.1 to 2.4): 04-Dec-2026, branch `feat/stage1-governance`
+Dev database `manufacturing_agents`. `.env` says `APP_ENV=development`; the server is local 127.0.0.1, not production. Only migrations and read-only checks were run against it: no workers, no seeds, no sends.
+```
+backup  pg_dump -Fc --exclude-schema=litellm (litellm schema belongs to the gateway; app role has no access)
+        → db-backups/manufacturing_agents-20261204-0722-at-0013-before-stage2.dump (285 KB, 57 tables), outside both repos
+python -m app.migrate current/heads  → 0013_supplier_followups, single head
+python -m app.migrate                → 0013 → 0014_sfu_open_uniqueness (head)
+python -m app.migrate check          → No new upgrade operations detected
+scripts/verify_database.py           → 16/16 checks passed (revision at head; audit chain intact, 58 rows; 9 policies)
+spot checks                          → sales.followups.content_version present (CHECK content_version_positive);
+                                       procurement.supplier_followups with 6 FKs, 6 CHECKs, 2 partial unique indexes;
+                                       ck_approvals_action includes AP-SUP-FUP-SEND; data intact (enquiries 1, quotations 1,
+                                       rfqs 1, approvals 1, audit 58, mail 2, users 12)
+```
+Test DB, `LLM_MODE=mock`, simulator mail:
+```
+full suite  pytest -q                                       → 226 passed, 19 skipped (532 s)
+  19 skipped = tests/gateway/* : LITELLM_TEST_BASE_URL not set (gateway harness not running); the live smoke test also
+  needs explicit approval to spend tokens. No other skips.
+after the editor separation-of-duties fix: tests/test_supplier_followups.py + tests/test_xwf01_scenario.py → 10 passed
+```
+agent-frontend, MSW mock mode (no backend, no mail leaves the browser):
+```
+npm run lint / typecheck → clean; npm run test → 8 files, 42 passed; npm run build → built; verify:dist → OK: no mock code in dist
+npx playwright test e2e/followups.mock.spec.ts --project=mock → 11 passed:
+  S-2 customer: draft → edit (v2) → request → owner self-approves (basis requester) → send once → authorisation record
+       (approval, roles/basis, one execution, history) → follow-up visible once in the quotation thread
+  S-2: Sales Head approves; a second sales executive is refused (UI shows no decision bar; API 403)
+  S-3 supplier: edit → request → requester refused (SELF_APPROVAL) → Sales Head refused → Purchase Manager approves
+       → send once in the RFQ thread → repeat send returns duplicate=true; auditor sees no actions, send 403
+  negative: send without approval (409 APPROVAL_REQUIRED); finance cannot send (403); edit after approval removes Send
+       and needs re-approval; edit while pending cancels the approval (old hash 409, stale If-Match 412); cancelled
+       follow-up read-only (409 ILLEGAL_TRANSITION); customer reply closes an approved follow-up (skipped, nothing sent);
+       supplier reply cancels the reminder and its pending approval; fault-injected send fails, approval kept, retry
+       sends exactly once (1 execution, 2 attempts)
+```
+Live Outlook (read-only, the configured delegated connection; no token or secret printed):
+```
+connection status connected, expected account, last sync without error; forced token renewal OK (refresh token rotated,
+stored encrypted); Graph /me identity matches the connected account; inbox listing 2 messages, 1 already ingested;
+delta cursor present; re-ingest of the same message created no new row (dedupe)
+attachments: not verified (no recent inbox message has one)
+real external send: NOT run, pending explicit authorisation of recipient and message
+```
+**Not run:** the live Playwright suite (`E2E_LIVE`), any real email send, the gateway integration tests.
+
+## Stage 1 (governance and correctness): 04-Dec-2026, branch `feat/stage1-governance` (based on `feat/outlook-mail`)
+Windows 11, `.venv` Python, PostgreSQL test DB `manufacturing_agents_test`, `LLM_MODE=mock`, simulator mail adapter (no real email sent; dev `.env` is `MAIL_MODE=outlook`, never used by tests).
+```
+baseline before changes (same branch, confirm_demand fix only)  pytest --ignore=tests/gateway  → 185 passed (292 s)
+tests/test_order_confirmation.py                                  → 8 passed; the same 8 against the OLD handler → fail (UnboundLocalError, wrong link, cancelled overwritten, duplicate notifications)
+tests/test_followup_authorisation.py                              → 12 passed
+tests/test_audit_access.py                                        → 12 passed
+tests/test_supplier_followups.py                                  → 7 passed
+tests/test_xwf01_scenario.py (Chapter 13 E2E, + delay follow-up approve/send step) → 1 passed
+full suite  pytest -q --ignore=tests/gateway                      → 224 passed (809 s; ran alongside the Playwright run)
+ruff check .                                                       → All checks passed
+python -m app.migrate check  on the test DB at 0012, and again at head 0013_supplier_followups → No new upgrade operations detected (both)
+python -m app.platform.skills check                                → 18 skill(s), 0 error(s)
+scripts/gen_data_dictionary.py                                     → 56 tables
+migration cycle: test_db_snapshots_migrations::test_migrations_downgrade_to_base_and_upgrade_again (in the full suite) → passed with 0012 + 0013
+```
+agent-frontend (branch `feat/stage1-governance` from `feat/outlook-mail`):
+```
+npm run lint → clean; npm run typecheck → clean; npm run test → 8 files, 42 passed; npm run build → built; npm run verify:dist → OK: no mock code in dist
+npx playwright test --project=mock (Chromium via E2E_CHANNEL=chrome; Chapter 13 mock flow + axe + screenshots spec) → 45 passed, 14 skipped (live run needs E2E_LIVE; screenshots need SCREENSHOTS=1)
+```
+Dev database `manufacturing_agents` (PostgreSQL 18.4), after the user's first start on this branch refused with "schema at 0011_mail_connections, needs 0013":
+```
+python -m app.migrate        → 0011_mail_connections → 0013_supplier_followups (head)
+python -m app.migrate check  → No new upgrade operations detected
+scripts/verify_database.py   → 16/16 checks passed (56 tables; pk=56 fk=69 unique=28 check=104; audit chain intact, 56 rows)
+```
+**Not run:** the live Chapter 13 Playwright run (`E2E_LIVE`) against a running backend (would use the dev `.env` with `MAIL_MODE=outlook`); any UI test that drives the new follow-up approval flow (MSW fixtures contain no follow-ups); a real Outlook send.
+
 ## Gateway live on manufacturing_agents: 04-Dec-2026
 ```
 setup-db.sh (user, as postgres) → role litellm_gateway owns schema litellm in manufacturing_agents (0 tables)

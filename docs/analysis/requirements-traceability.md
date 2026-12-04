@@ -129,3 +129,53 @@ The gateway is infrastructure requested on 03-Dec-2026. It serves existing requi
 | Usage attribution and monitoring without content | migration 0010, `/api/v1/llm/*`, `/metrics` | `test_llm_gateway.py`, `tests/gateway` spend-log test | TESTED |
 | Live Anthropic behaviour | `tests/gateway/test_live_smoke.py` | — | NOT RUN (no key; needs approval) |
 
+
+## Review of 04-Dec-2026: corrections and decisions
+Source: `docs/review/` (analysis only; no code changed). Decisions are PROPOSED until `docs/review/final-validated-scope.md` §6 is answered. The status columns above are unchanged; where the review found the code differs, the corrected status is given here and takes precedence.
+
+### Status corrections
+| ID | Status above | Corrected status | Evidence |
+|---|---|---|---|
+| SA-FR-24 Sales intelligence | NOT STARTED | IMPLEMENTED (mostly): conversion, lost reasons, repeat customers and pipeline by stage exist in `agents/sales/reports.py`; only "high-value customers" is missing | review: feature-validation-matrix §1 |
+| SA-FR-19 Follow-up management | IMPLEMENTED | IMPLEMENTED with governance gap: send has no approval record or content hash (`api/sales.py:369`) | security review F-01 |
+| SA-FR-22 Pipeline and reports | IMPLEMENTED | IN PROGRESS: OUT-SA-09 order summary and OUT-SA-11 cycle time not produced | missing-requirements M-06 |
+| SA-FR-27 / PR-FR-30 Daily summary | IMPLEMENTED | IN PROGRESS: P-02 §10 six sections not produced; no AG-04 evening summary (JOB-08 enqueues only sales) | M-05 |
+| PR-FR-01 Shortage intake | TESTED | TESTED with defect: `agents/subscriptions.py:42` uses `pr` from the previous loop in `confirm_demand` | M-04 |
+| PR-FR-23 Supplier reminders | IMPLEMENTED | IN PROGRESS: drafts only in task output; not stored, not sendable | M-02 |
+| PR-FR-24 Delay management (WF-04) | TESTED | TESTED except step 5: follow-up draft cannot be sent; cover days not computed | M-03, M-08 |
+| SA-FR-29 / PR-FR-32 Dashboard feeds | IMPLEMENTED | IMPLEMENTED with defect: KPI counts computed in the browser from capped lists | M-10 |
+| P-02 §5 SLA tracking (no row above) | — | NOT STARTED: `tasks.sla_due_at` never set or read | M-01 |
+| P-05 §7 agent health (no row above) | — | IN PROGRESS: no healthy/degraded/down, failed-24h or last exception | M-07 |
+| P-04 §8 audit readable by Finance (no row above) | — | NOT STARTED: `finance` missing from `audit.read` | M-09 |
+
+### Decisions per requirement
+| ID | Decision | Note |
+|---|---|---|
+| SA-FR-03 | DEFER | Needs AG-01 |
+| SA-FR-08 | SIMPLIFY | UOM check only (PROPOSED feature) |
+| SA-FR-10 | KEEP as panel | Standalone `/sales/inventory` page removed (UI-SA-07 is a panel per ID §7.2) |
+| SA-FR-24 | MERGE into SA-FR-22 | Add high-value customers sort |
+| SA-FR-31 | MERGE / DEFER | Last-10 quotations meet AG-02 §7.2; no similarity search |
+| PR-FR-05, PR-FR-25 | SIMPLIFY | Keep item approval and risk flags; no capability model or register |
+| PR-FR-26 | DEFER | DP-02; refusing EXEC tool stays as contract |
+| PR-FR-33 | REMOVE from scope | No playbook basis |
+| PR-FR-23, PR-FR-24 step 5, SLA, daily summary, OUT-SA-09/11, agent health, finance audit | ADD MISSING | `docs/review/missing-requirements.md` M-01…M-12 |
+| All other SA-FR / PR-FR | KEEP | See `docs/review/feature-validation-matrix.md` |
+| MCP-01…06 (ID §15.7) | DEFER | Not built; no consumer |
+| PROPOSED Operations & cost screen | MERGE | Into Agent monitor "AI usage" tab |
+
+### Screen traceability after the proposed consolidation
+Each documented screen ID keeps a home; see `docs/review/optimized-navigation.md` §2. UI-SA-03 RFQ list → Enquiries "Open RFQs" view; UI-SA-07 → panel; UI-SA-08 → Quotations "Follow-ups due" view + quotation tab; UI-SA-09 → Activity tabs; UI-PR-02 → Requisitions tab; UI-PR-07 list → RFQ views/tab; UI-PR-08 list → RFQ "Ready to select"; UI-PR-09 → dialog on comparison; UI-PR-12 → PO views; UI-PR-13 → Emails tabs; UI-PR-14 → Agent monitor filter.
+
+## Stage 1 results (04-Dec-2026, branch `feat/stage1-governance`; scope approved in `docs/review/final-validated-scope.md` §6a)
+These rows take precedence over the "Status corrections" above. TESTED means the tests named here were executed and passed (full backend suite 224 passed; see `docs/implementation/testing-status.md`).
+
+| ID | Status now | Implementation | Tests |
+|---|---|---|---|
+| PR-FR-01 / OQ-12 order confirmation (M-04) | **TESTED** (defect fixed) | `agents/subscriptions.py::confirm_demand`: per-PR notification from the PR itself; only `provisional` rows change; idempotent on redelivery | `tests/test_order_confirmation.py` (8): no PR, one PR, several PRs + other order untouched, cancelled stays cancelled, duplicate confirmation, redelivery, rollback + retry, event without enquiry. Fails on the old code (verified) |
+| SA-FR-19 follow-up management / AG-02 §7.4 / S-2 (F-01) | **TESTED** | AP-FUP-SEND (matrix + `requester_may_approve`), `agents/sales/followups.py`, `/sales/followups/{id}` `/draft` `/request-approval` `/send` `/authorisation`; migration 0012 | `tests/test_followup_authorisation.py` (12): no approval → refused; owner authorises exact message; full record (approver, role, basis, time, recipient, subject, body, attachments, version, approval, snapshot, execution, result, trace); other salesperson / other roles refused; edit after approval → refused even if forced; edit while pending supersedes; displayed hash must match; request cannot change recipient/text; recipient change after approval → refused; duplicate send suppressed; failure recorded + retry sends once; customer reply closes approved follow-up |
+| PR-FR-23 supplier reminders / PR-BR-07 / S-3 (F-02, M-02) | **TESTED** | `procurement.supplier_followups` (migration 0013), `agents/procurement/supplier_followups.py`, `PRC.REMIND_SUPPLIER` stores drafts + requests AP-SUP-FUP-SEND, JOB-03 reconciles, `/procurement/supplier-followups…` | `tests/test_supplier_followups.py` (7): drafted with approval request, nothing sent, no stacking; send needs approval, goes once in the RFQ thread (`in_reply_to`), `reminders_sent`; edited message needs a second person; unauthorised roles refused; supplier reply stops it and reconciliation cancels; supplier address change → refused; failure + retry once |
+| PR-FR-24 step 5 delay follow-up (M-03) | **TESTED** | `PRC.DELAY_MANAGE` stores the follow-up + AP-SUP-FUP-SEND; send in the PO thread | `test_xwf01_scenario.py` (Chapter 13 E2E): not sent before approval (409), approved by Purchase Manager, sent once in the PO thread to the supplier |
+| P-04 §8 audit readable by Finance (M-09, F-04) | **TESTED** | `audit.read` += finance (backend; frontend mock mirror) | `tests/test_audit_access.py` (12): 4 reader roles 200 on `/audit` and `/audit/verify`; 7 other roles 403; finance has no write path and cannot change policies |
+| P-04 §5.2 requester approval "if matrix allows" | **TESTED** | `approvals.decide`/`can_decide`: requester right only where the matrix row sets `requester_may_approve`; decisions record `roles` and `basis` | `test_followup_authorisation.py::test_requester_right_is_only_where_the_matrix_says_so`, `test_xwf01` (owner still refused on AP-QUO-SEND), `test_supplier_followups.py::test_edited_reminder_needs_a_second_person` |
+| UI-SA-08 follow-up editor | IMPLEMENTED (frontend) | save draft → request approval → open approval → send approved (hash sent back) | frontend lint, typecheck, 42 unit tests, build, verify:dist, Playwright mock 45 passed. No UI test drives the new flow yet (mock fixtures have no follow-ups) |

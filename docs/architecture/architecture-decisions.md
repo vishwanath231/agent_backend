@@ -88,3 +88,32 @@ Decimals use unconstrained `numeric`, so the stored scale, and therefore approva
 **Not adopted:** keeping the direct provider path as a fallback (it would bypass limits, budgets and attribution, and needs the provider key in the app); LiteLLM's OpenAI-compatible `/chat/completions` (translation loses Anthropic-native structured output and tool fields); LiteLLM's own retries and fallbacks (they would multiply retries and could downgrade a model); duplicate same-key deployments for "capacity" (one account has one quota).
 
 **Consequence:** one more process to operate, with no extra database server and no Redis. App and gateway are backed up and restored together, and the gateway must not be scaled to several processes without adding a shared counter store; model changes and key rotation need no app deploy; per-agent usage is attributable end to end (`agent_runs.gateway_call_id` = gateway `request_id`). Live upstream: Foundry deployments answered a `max_tokens=1` probe per alias. The agent flows through the gateway are verified with the mock upstream only. Details: `llm-gateway.md`, `model-routing.md`, `docs/infrastructure/`.
+
+## ADR-017 Approval-gated customer and supplier follow-up sends
+**Status:** accepted (stakeholder decisions S-2 and S-3, "Approve Validated Scope and Begin Application Optimization", 04-Dec-2026). Replaces the OQ-16 assumption "the salesperson's Send is the approval". **Decision:**
+- Every customer follow-up (AP-FUP-SEND) and every supplier RFQ reminder or WF-04 delay follow-up (AP-SUP-FUP-SEND) is sent only after an approval made in the existing approval engine. The approval is bound to the message's content version and to the SHA-256 of an immutable snapshot of the exact message: recipient, cc, subject, body, attachments, thread and in-reply-to. No separate approval system was built.
+- The recipient is never request input. It comes from the quotation contact or the supplier master, and it is part of the hash. Changing it after approval makes the approval unusable.
+- An edit is a new content version. A pending request for the old text is cancelled, and an approved one no longer matches. The send endpoint reads only the stored, approved message, and the execution service re-verifies the approval, version and hash (P-04 §7.7).
+- P-04 §5.2 ("the requester may still approve if matrix allows") is modelled as an explicit matrix flag, `requester_may_approve`.
+  - **AP-FUP-SEND:** set to true, so the owning salesperson can authorise their own follow-up (AG-02 §7.4 "Salesperson approves send"). The band role is Sales Head. Another salesperson cannot approve.
+  - **AP-SUP-FUP-SEND:** no flag. An agent draft can be approved by any purchase executive or manager, but a person who edits a message cannot approve their own edit.
+- Every decision records `roles` (the acting band role) and `basis` (role, delegation or requester).
+- One execution key per follow-up (`FUP_SEND|id`, `SUP_FUP_SEND|id`). A repeat returns the earlier execution. A failed send keeps its approval and can be retried, and still sends at most once.
+- A follow-up that is no longer needed is closed and refused at send time: the customer replied, the quotation closed, the supplier replied, the RFQ or delay closed, or the PO was received. JOB-03 reconciles open supplier follow-ups.
+- Supplier follow-ups are drafted automatically (L2). No source authorises automatic sending: P-04 §3 calls that "a written policy change and a new matrix row".
+
+**Amendment (Stage 1 verification, 04-Dec-2026):**
+- Communication approvals are **not** financial bands. They moved from `approval_matrix` (B1 rows) to a dedicated policy key `communication_approvals` (roles per action, `requester_may_approve`), read by `policies.communication_rule`. Their approvals have `band = NULL`. `seed_system` removes the two Stage 1 matrix rows only when they are unchanged and audits it (`policy.matrix_actions_moved`); edited rows are left for an administrator.
+- Separation of duties for supplier messages also covers the editor. The person whose edit produced the current content version is stored as the approval's `requested_for_user`, so neither the editor nor the requester can approve.
+- Uniqueness of active supplier follow-ups is per business reference: one active reminder per (RFQ, supplier) and one active follow-up per delay record. Partial unique indexes enforce it (migration 0014), and the insert is race-safe (savepoint + IntegrityError).
+- Automatic sending stays out. It would need a written L4 row in `communication_approvals` (P-04 §3), and none exists.
+
+**Not adopted:** a separate approval table for follow-ups (S-3: reuse the framework); storing only a body hash on the execution (it records nothing about who authorised it); sending automatically on approval (a mail failure would roll back the decision; send remains an explicit, retryable step); reusing `sales.followups`, `rfq_suppliers` or `delay_records.followup_draft` for supplier messages (none can hold a versioned, approval-bound message per send).
+
+**Consequence:**
+- New table `procurement.supplier_followups` (migration 0013, additive).
+- `sales.followups.content_version` (migration 0012, additive, default 1).
+- `approval_matrix` gains two rows. `seed_system` adds missing matrix actions to databases seeded earlier, never touching edited rows, and audits the addition.
+- The UI flow is: save → request approval → approve on the approval screen → send.
+- Authorisation records: `GET /sales/followups/{id}/authorisation`, `GET /procurement/supplier-followups/{id}/authorisation`.
+- Remaining at-least-once window: if the process dies after the provider accepted a message but before the commit, a retry can send again. This was already true of every execution-service send and needs provider-side idempotency (for example, an Outlook internet-message-id check).
