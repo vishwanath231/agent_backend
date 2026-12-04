@@ -295,12 +295,20 @@ def current_hash(db: Session, apr: Approval) -> tuple[int, str]:
     return resolver(db, apr.artifact_id)
 
 
+def expire(db: Session, apr: Approval, reason: str | None = None) -> bool:
+    """Expire a pending approval (system decision, audited). Returns False if it was no longer pending."""
+    if apr.status != "pending":
+        return False
+    apr.status = "expired"
+    apr.decisions = [*apr.decisions, {"decision": "expired", "by": "system", "at": now().isoformat(),
+                                      **({"reason": reason} if reason else {})}]
+    audit.record(db, "system", "approval.expired", "approval", apr.id, {"reason": reason} if reason else {})
+    return True
+
+
 def expire_if_due(db: Session, apr: Approval) -> bool:
     if apr.status == "pending" and apr.expires_at and aware(apr.expires_at) < now():
-        apr.status = "expired"
-        apr.decisions = [*apr.decisions, {"decision": "expired", "by": "system", "at": now().isoformat()}]
-        audit.record(db, "system", "approval.expired", "approval", apr.id, {})
-        return True
+        return expire(db, apr)
     return False
 
 

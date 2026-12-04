@@ -13,8 +13,9 @@ narrative is generated (SA-FR-27 lists one as an AI responsibility; it is option
 Stored as an artifact (kind daily_summary, entity agent:<id>); idempotent per agent and day. JOB-08 at 19:00 IST
 produces both: AG-02 and the AG-04 (procurement) evening summary.
 
-ASSUMPTION A-S2-SUM-1: the platform has no P1-P4 alert classification, so "Open P1/P2" lists SLA breaches that are
-still open plus high-severity events of the day for the agent. A KPI that needs data the platform does not hold (golden
+A-S2-SUM-1 (revised in Stage 3): P-01 §5.2 defines P1/P2 by use, but the platform records no P1-P4 class on tasks or
+events, so "Open P1/P2" itself is reported as unavailable with the reason. Next to it, and never labelled P1/P2, the
+section lists the agent's open SLA breaches and its high/critical-severity events of the day. A KPI that needs data the platform does not hold (golden
 sets) is reported as unavailable with the reason, never as zero.
 """
 from __future__ import annotations
@@ -40,6 +41,8 @@ AGENT_WORKFLOWS = {"AG-02": ("WF-01",), "AG-04": ("WF-02", "WF-04")}
 OWNER_ROLE = {"AG-02": "sales_head", "AG-04": "purchase_manager"}
 OPEN = ("created", "assigned", "in_progress", "retry_wait", "waiting_peer")
 DONE = ("completed", "completed_with_gaps")
+P1P2_UNAVAILABLE = ("no P1-P4 class is recorded on tasks or events (P-01 §5.2 defines the classes by use only), so no "
+                    "alert is labelled P1/P2; open SLA breaches and high-severity events are listed separately")
 REF_KEYS = ("enquiry_id", "quotation_id", "followup_id", "rfq_id", "po_id", "pr_id", "supplier_followup_id", "comparison_id",
             "supplier_quotation_id", "message_id")
 
@@ -92,9 +95,8 @@ def build(db: Session, agent_id: str, day: date | None = None) -> dict[str, Any]
     # --- critical alerts (A-S2-SUM-1)
     events = db.execute(select(Event).where(Event.producer == agent_id, Event.severity.in_(["high", "critical"]),
                                             Event.occurred_at >= start, Event.occurred_at < end).order_by(Event.occurred_at)).scalars().all()
-    alerts = ([{"kind": "sla_breach", **b} for b in overdue]
-              + [{"kind": e.event_type, "id": e.id, "entity": f"{e.entity_type}:{e.entity_id}" if e.entity_id else None,
-                  "at": aware(e.occurred_at).isoformat(), "severity": e.severity} for e in events])
+    ev_items = [{"kind": e.event_type, "id": e.id, "entity": f"{e.entity_type}:{e.entity_id}" if e.entity_id else None,
+                 "at": aware(e.occurred_at).isoformat(), "severity": e.severity} for e in events]
 
     waiting_human = [w for w in wfs if w.wait_kind == "human"]
     out = {
@@ -110,8 +112,11 @@ def build(db: Session, agent_id: str, day: date | None = None) -> dict[str, Any]
         "failed_tasks": {"count": len(failed), "reasons": [
             {"code": code, "count": n, "task_ids": [t.id for t in failed if ((t.error or {}).get("code") or "UNKNOWN") == code][:10]}
             for code, n in Counter(((t.error or {}).get("code") or "UNKNOWN") for t in failed).most_common()]},
-        "critical_alerts": {"count": len(alerts), "items": alerts[:50],
-                            "basis": "open SLA breaches + high-severity events of the day (A-S2-SUM-1: no P1/P2 field)"},
+        "critical_alerts": {
+            "p1_p2": {"count": None, "items": [], "unavailable": P1P2_UNAVAILABLE},
+            "open_sla_breaches": {"count": len(overdue), "items": overdue[:50]},
+            "high_severity_events": {"count": len(ev_items), "items": ev_items[:50]},
+        },
         "recommendations": {"count": len(open_aprs) + len(waiting_human), "items": (
             [{"type": "approval", "id": a.id, "action": a.action, "artifact": a.artifact_id, "since": aware(a.created_at).isoformat()} for a in open_aprs][:50]
             + [{"type": "workflow_waiting_human", "id": w.id, "entity": w.entity_id, "wait": w.wait_key} for w in waiting_human][:50])},
@@ -186,7 +191,8 @@ def produce(db: Session, agent_id: str, day: date | None = None, actor: str = "s
     notifications.notify(db, role=OWNER_ROLE[agent_id], kind="daily_summary",
                          title=f"{agent_id} daily activity summary {day.strftime('%d-%b-%Y')}",
                          body=(f"{data['completed_tasks']['count']} completed, {p['count']} pending ({p['sla_risk']['overdue_count']} past SLA), "
-                               f"{data['failed_tasks']['count']} failed, {data['critical_alerts']['count']} alerts, "
+                               f"{data['failed_tasks']['count']} failed, "
+                               f"{data['critical_alerts']['high_severity_events']['count']} high-severity event(s), "
                                f"{data['recommendations']['count']} awaiting a human"),
                          link=f"/platform/agents?tab=summaries&summary={art.id}", dedupe_key=f"dsum|{agent_id}|{day.isoformat()}")
     return art

@@ -51,14 +51,21 @@ Konkan Non-Ferrous
 """
 
 
-def pdf_quote_sup011() -> bytes:
+def _gst_total(qty: int, unit: int, freight: int) -> tuple[int, int]:
+    """GST 18 % on goods + freight, as on the suppliers' quotes (100 kg: SUP-011 5292 / 34692, SUP-019 5472 / 35872)."""
+    gst = round((qty * unit + freight) * 18 / 100)
+    return gst, qty * unit + freight + gst
+
+
+def pdf_quote_sup011(qty: int = 100) -> bytes:
     from fpdf import FPDF
 
+    gst, total = _gst_total(qty, 279, 1500)
     pdf = FPDF()
     pdf.add_page()
     pdf.set_font("Helvetica", size=11)
     lines = ["Nilgiri Alloys Pvt Ltd - QUOTATION", "Item: Aluminium billet 6063-T6 conforming to your specification",
-             "Quantity: 100 kg", "Unit price: 279.00", "Freight: 1500", "GST @18%: 5292", "Total: 34692",
+             f"Quantity: {qty} kg", "Unit price: 279.00", "Freight: 1500", f"GST @18%: {gst}", f"Total: {total}",
              "Lead time: 7 days", "Payment terms: 30 days credit", "Valid till 23-Dec-2026",
              "Mill test certificate will be provided with supply."]
     for ln in lines:
@@ -66,15 +73,16 @@ def pdf_quote_sup011() -> bytes:
     return bytes(pdf.output())
 
 
-def xlsx_quote_sup019(total: str = "35872") -> bytes:
+def xlsx_quote_sup019(total: str | None = None, qty: int = 100) -> bytes:
     from openpyxl import Workbook
 
+    gst, foot = _gst_total(qty, 272, 3200)
     wb = Workbook()
     ws = wb.active
     ws.title = "Quote"
-    data = [("Palar Metals LLP", None), ("Quotation for", "Aluminium billet 6063-T6"), ("Quantity", "100 kg"),
+    data = [("Palar Metals LLP", None), ("Quotation for", "Aluminium billet 6063-T6"), ("Quantity", f"{qty} kg"),
             ("Note", "Supply without mill test certificate"), (None, None), (None, None), ("Unit price", 272),
-            ("Freight", 3200), ("GST @18%", 5472), ("Total", float(total)), ("Lead time", "12 days"),
+            ("Freight", 3200), ("GST @18%", gst), ("Total", float(total if total is not None else foot)), ("Lead time", "12 days"),
             ("Payment terms", "45 days credit"), ("Valid till", "08-Jan-2027")]
     for r, (a, b) in enumerate(data, 1):
         if a is not None:

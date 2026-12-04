@@ -81,7 +81,7 @@ LABELS = {
     "qty": [r"qty", r"quantity"],
     "freight": [r"freight", r"transport(?:ation)?"],
     "other_charges": [r"other\s*charges", r"packing"],
-    "tax_amount": [r"gst\s*(?:amount|@\s*\d+%?)?", r"igst", r"tax\s*amount", r"tax"],
+    "tax_amount": [r"gst\s*(?:amount|@\s*\d+(?:\.\d+)?\s*%)?", r"igst", r"tax\s*amount", r"tax"],
     "total": [r"grand\s*total", r"total\s*(?:amount|value)?"],
     "lead_time_days": [r"lead\s*time", r"delivery\s*(?:time|period|within)?", r"dispatch\s*within"],
     "payment_terms": [r"payment\s*terms?", r"payment"],
@@ -134,7 +134,8 @@ def fixture_extract_quote(source_type: str, content: str) -> QuoteExtraction:
             if field in found:
                 continue
             for p in pats:
-                m = re.match(r"^\s*" + p + r"\b\s*[:\-=]?\s*(.*)$", low)
+                # A label may end in punctuation ("GST @18%"): then the label's own last character is the boundary.
+                m = re.match(r"^\s*" + p + r"(?:\b|(?<=[%)]))\s*[:\-=]?\s*(.*)$", low)
                 if not m:
                     continue
                 rest = text[len(text) - len(m.group(1)):] if m.group(1) else ""
