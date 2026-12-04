@@ -149,6 +149,8 @@ Branch `feat/stage3-ui-consolidation` in both repositories, based on the merged 
 | Scheduler job tests | TESTED | `tests/test_jobs.py` |
 | JOB-02 notification link | TESTED | Now opens `/sales/followups/{id}`, which the console resolves to the quotation's Follow-ups tab |
 | Stage 3 frontend consolidation | TESTED (unit, Playwright mock, axe) / owner UAT PENDING | agent-frontend: 16 sidebar items (+ dev-only Mail simulator), 36 screen routes, 21 redirects, every screen ID kept. See agent-frontend `docs/route-migration.md` |
+| Operations & Cost restored (PROPOSED-OPS-COST, ADR-022) | TESTED (pytest, unit, Playwright mock, axe) / owner UAT PENDING | Own screen again under Admin (`/platform/operations`): overview, cost & usage, gateway, usage history. New `GET /usage/operations`; `/usage/summary`, `/usage/runs`, `/llm/stats` extended. Provider-billed cost and per-key gateway budgets shown as not available (A-S3-OPS-1). No migration |
+| Admin module visibility (S3-ADM-1, ADR-022) | TESTED | `platform_admin` reads every sales, procurement and approval module; no write, decision, selection, GRN, credit override, cost/margin or financial-policy permission. Margin floor masked by the new `policies.margin_view` |
 
 Still not done:
 - 2.2 SQL paging;

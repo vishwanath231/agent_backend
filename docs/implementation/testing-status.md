@@ -2,6 +2,33 @@
 
 Only results that were actually executed are recorded here.
 
+## Operations & Cost restored + Admin module visibility (ADR-022): 04-Dec-2026, branch `feat/stage3-ui-consolidation`
+Test DB `manufacturing_agents_test`, `LLM_MODE=mock`, `MAIL_MODE=simulator`, `ALLOW_EXTERNAL_SEND=false`. No real email was sent and no tokens were spent.
+```
+ruff check app tests scripts            → All checks passed
+skills check                            → 18 skill(s), 0 error(s)
+full suite  pytest -q                   → 314 passed, 19 skipped, 0 failed (1439 s)
+  new: tests/test_operations_and_admin.py (12): operations figures and null rates, summary/runs additions and 422s, 403 for
+       sales_exec / purchase_exec / finance / stores on usage and llm endpoints, no key value in any response, admin reads
+       20 module URLs, admin refused on quotation edit/submit, decision, selection, GRN, follow-up and supplier follow-up
+       send, credit override and financial policies; margin floor masked in policies, versions, audit and history; audit chain intact
+  19 skipped = gateway harness (17) + paid live smoke (2), as before
+app.migrate current / check (dev DB)    → 0016_sla_tracking (head); no new upgrade operations (no schema change)
+OpenAPI: + GET /usage/operations; /usage/runs (model, date_from, date_to); /llm/stats (minutes ≤ 129600, totals).
+         agent-frontend openapi.json and schema.d.ts regenerated from the app
+```
+agent-frontend (MSW mock mode): lint, typecheck clean; unit 11 files / 100 passed; build; verify:dist OK. Playwright mock:
+113 passed, 15 skipped (screenshots), 0 failed, including navigation (32: role sidebars incl. admin with every module,
+the `?tab=usage` redirects, admin read-only quotation / approval / selection / follow-ups, Operations & cost closed to
+sales_exec, server-side history filters in the URL, Agent monitor → Operations link), policies (admin: margin hidden, financial
+write 403) and axe on the four Operations tabs, Mailboxes and two admin read-only pages. Visual check of the four tabs at 1280,
+1366, 1440 and 1920 px: no overflow from 1366 px; at 1280 px the 10-column usage history scrolls inside its panel. Found and
+fixed: KPI values with warning/danger emphasis lost their size (tailwind-merge dropped `text-kpi`; affected every page).
+
+**Not tested:** provider-billed cost and per-key gateway budgets (not readable by design, A-S3-OPS-1); the console against the
+live API with this code (the running API, started 10:03 by the user, was not restarted: its `.env` has real mail and gateway
+modes); business-owner UAT (PENDING).
+
 ## Stage 2 verification + Stage 3 frontend consolidation: 04-Dec-2026, branch `feat/stage3-ui-consolidation`
 Test DB `manufacturing_agents_test`, `LLM_MODE=mock`, `MAIL_MODE=simulator`, `ALLOW_EXTERNAL_SEND=false`. No real email was sent and no tokens were spent.
 ```

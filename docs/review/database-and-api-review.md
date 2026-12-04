@@ -72,7 +72,7 @@ No endpoint exists only for an unnecessary screen: the screens proposed for remo
 | Endpoint(s) | Finding | Decision |
 |---|---|---|
 | `GET /api/v1/items` and `GET /api/v1/procurement/items` | Same item master read | MERGE: keep `/api/v1/items`; make the procurement one a deprecated alias for one release |
-| `GET /api/v1/llm/stats`, `GET /api/v1/usage/summary`, `GET /api/v1/usage/runs` | Three views of `agent_runs` for one "AI usage" tab | NEEDS VALIDATION, then MERGE into `/api/v1/llm/usage` + `/api/v1/llm/runs`; keep `/llm/gateway` |
+| `GET /api/v1/llm/stats`, `GET /api/v1/usage/summary`, `GET /api/v1/usage/runs` | Three views of `agent_runs` for one "AI usage" tab | NEEDS VALIDATION, then MERGE into `/api/v1/llm/usage` + `/api/v1/llm/runs`; keep `/llm/gateway`. **Not merged (ADR-022):** each feeds a different Operations & Cost tab; `/usage/operations` added, `/llm/stats` returns totals |
 | `GET /api/v1/metrics` and `/metrics` | JSON for UI, Prometheus text for scraping, same collector | KEEP both |
 | `POST /mail/inbound`, `/mail/inbound/eml`, `POST /dev/run-job/{id}` | Development/demo only (server refuses outside dev) | KEEP; already gated |
 | `PUT /policies/{key}` | Edits approval bands and matrix; `policies.write` = platform_admin only, no second approver, no `If-Match` | See security review F-04 |
