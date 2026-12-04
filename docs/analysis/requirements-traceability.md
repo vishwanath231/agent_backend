@@ -59,9 +59,9 @@ Test files: `xwf` = `tests/test_xwf01_scenario.py`, `fail` = `tests/test_failure
 | PR-FR-09 | Supplier RFQ generation | `PRC.DRAFT_RFQ`, `render.rfq_pdf` | xwf | VERIFIED | |
 | PR-FR-10 | RFQ approval and dispatch | AP-RFQ-SEND, `PRC.SEND_RFQ` | xwf | TESTED | |
 | PR-FR-11 | Supplier mail monitoring and classification | `PRC.MONITOR_MAIL` (PROPOSED name) | xwf | TESTED | |
-| PR-FR-12 | Supplier quote extraction (email/PDF/Excel) | `PRC.EXTRACT_QUOTE`, `documents.py` | xwf | TESTED | Scanned PDFs: NO_TEXT_LAYER → human queue (no OCR) |
+| PR-FR-12 | Supplier quote extraction (email/PDF/Excel) | `PRC.EXTRACT_QUOTE`, `documents.py` | xwf, test_quote_schema, live C2-R1 | TESTED | Scanned PDFs: NO_TEXT_LAYER → human queue (no OCR). SKL-PR-02 2.0.0; multi-line quotes: RFQ item's line only (no discounts / other lines in the contract, R-1) |
 | PR-FR-13 | Parse-failure human queue | `_human_queue`, review PATCH | fail::totals_mismatch | TESTED | |
-| PR-FR-14 | Landed cost and currency normalisation | `service.landed`, `fx_rate` | unit::landed, xwf | TESTED | FX conversion has no test; FX source is a fixture (DP-14) |
+| PR-FR-14 | Landed cost and currency normalisation | `service.landed`, `fx_rate` | unit::landed, xwf | TESTED | FX conversion has no test; FX source is a fixture (DP-14). Single-item quotes only: discounts, shared charges and UoM are not handled (D-1…D-5, `supplier-quotation-enhancement-design.md`) |
 | PR-FR-15 | Supplier quotation comparison | `build_comparison` | xwf, unit::scoring | TESTED | |
 | PR-FR-16 | Supplier recommendation | `build_comparison` reasons | xwf | TESTED | |
 | PR-FR-17 | Unapproved supplier exception path | exception reason, B3 band | xwf (RFQ add) | IN PROGRESS | Selecting an unapproved supplier has no end-to-end test |
@@ -71,7 +71,7 @@ Test files: `xwf` = `tests/test_xwf01_scenario.py`, `fail` = `tests/test_failure
 | PR-FR-21 | PO issue and communication | `PRC.SEND_PO` | xwf | TESTED | |
 | PR-FR-22 | Supplier confirmation and delivery tracking | `PRC.TRACK_CONFIRM`, `/confirmation`, GRN (simulated) | xwf | TESTED | |
 | PR-FR-23 | Supplier reminders and follow-up | `PRC.REMIND_SUPPLIER`, JOB-03 | — | IMPLEMENTED | |
-| PR-FR-24 | Supplier delay management (WF-04) | `start_delay`, `PRC.DELAY_MANAGE` | xwf (delay, duplicate) | TESTED | |
+| PR-FR-24 | Supplier delay management (WF-04) | `start_delay`, `PRC.DELAY_MANAGE` | xwf (delay, duplicate) | TESTED | Live: model parts verified (C2-R1 R1-05/R1-08); **integrated live run inside Chapter 13 is an open validation gap** (`chapter13-delay-revalidation-plan.md`) |
 | PR-FR-25 | Procurement risk identification | risk flags in lookup and comparison | xwf | TESTED | |
 | PR-FR-26 | ERP record updates | TL-PR-14 refuses; fixture `SIM-ERP-*` reference | xwf | BLOCKED | Live ERP needs DP-02 / OQ-03 / OQ-08 |
 | PR-FR-27 | Procurement reports | `procurement/reports.py` | — | IMPLEMENTED | |

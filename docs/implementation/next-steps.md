@@ -2,6 +2,14 @@
 
 In order:
 
+00. **LangChain + LiteLLM stage closed (04-Dec-2026, `langchain-litellm-closure-report.md`).** No framework changes without a defect or business requirement. Awaiting approval:
+   - S-1 running-API safety change (`environment-safety-plan.md`);
+   - C13 delay revalidation (≈ USD 0.003);
+   - SQ-0 Phase 0 supplier-quote fail-safe guard, then business answers Q-1…Q-15 (`supplier-quotation-enhancement-design.md`);
+   - MA-1 call attribution.
+
+   AG-00 stays blocked on its BRD.
+
 0. **C2: live check of the LangChain runtime and guardrails on Foundry, after the user approves the spend.** Plan, budget (max USD 2.00) and stopping conditions: `c2-live-validation-plan.md` (ADR-023, ADR-024).
 0c. **C2-D1 resolved, C2-R1 passed (USD 0.125):** AG-02 and AG-04 extraction ready for a supervised pilot. Open: discounts / multi-item contract (R-1); confirm the running API's live Outlook and send settings.
 0b. **C2 done (USD 0.061):** fix the supplier-quote schema (C2-D1, needs approval), then re-run C2-03, C2-04 and C2-10 (≈ USD 0.05) before AG-04 goes live. AG-00 documents ready for approval: authorization design, BRD reconciliation (blocked on the BRD), P-10 amendment, implementation plan.

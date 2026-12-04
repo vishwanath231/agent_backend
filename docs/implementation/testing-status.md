@@ -2,6 +2,22 @@
 
 Only results that were actually executed are recorded here.
 
+## Stage closure (LangChain + LiteLLM): 04-Dec-2026, documentation only, 0 tokens
+Closure report: `langchain-litellm-closure-report.md`.
+- Accepted: QuoteExtractionLLM + to_canonical(), SKL-PR-02 2.0.0, native structured output, SDK rollback, mandatory schema-complexity tests.
+- Last full suite: LangChain 362 passed / 16 skipped (14 min 53 s); SDK 362 passed / 24 skipped (12 min 54 s).
+- Multi-line instruction coverage:
+  - offline: `test_quote_schema::test_multiline_pdf_and_excel_fixtures_parse_with_locators`;
+  - live: C2-R1 R1-02 (PDF), R1-03 (Excel).
+- **Integrated validation gap (open):** the Chapter 13 WF-04 delay step has not run live *inside* the scenario (R1-07 was stopped by the key's 10 rpm limit).
+  - Its model calls passed separately: R1-05, R1-08.
+  - Its deterministic steps pass offline.
+  - Plan: `chapter13-delay-revalidation-plan.md` (needs spend approval).
+- Found by reading the code (no test yet; to be added with Phase 0 of `../architecture/supplier-quotation-enhancement-design.md`):
+  - a multi-line quote whose order-level freight is not attributed is still `accepted_for_comparison` and ranked (D-1);
+  - a discount is ignored (D-2);
+  - the quote UoM is not checked against the RFQ (D-3).
+
 ## C2-D1 fixed (SKL-PR-02 2.0.0) + C2-R1 live revalidation: 04-Dec-2026
 **Live spend USD 0.125274** (stop 0.15, ceiling 0.25); the gateway and the app agree; keys revoked (401). Report: `c2r1-revalidation-report.md`.
 ```
