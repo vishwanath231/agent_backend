@@ -38,6 +38,26 @@ from app.core.errors import ToolError
 log = logging.getLogger(__name__)
 _sleep = time.sleep  # indirection so tests can observe back-off without waiting
 
+# Response headers of the current model call (LiteLLM call id, model, cost), captured by a public httpx response hook
+# on the SDK client. The LangChain runtime sets a dict here around each call (lc_runtime.GatewayCallMiddleware);
+# outside such a call the hook does nothing. The sdk runtime reads headers from `with_raw_response` instead.
+response_sink: contextvars.ContextVar[dict | None] = contextvars.ContextVar("llm_response_sink", default=None)
+
+
+def _capture_headers(response) -> None:
+    sink = response_sink.get()
+    if sink is not None:
+        sink["headers"] = {k.lower(): v for k, v in response.headers.items()}
+
+
+def http_client(transport=None):
+    """The HTTP client of every gateway SDK client: the SDK's default client plus the header-capturing hook.
+    `transport` is for tests (mock transport); production uses the default."""
+    import anthropic
+
+    kw = {"transport": transport} if transport is not None else {}
+    return anthropic.DefaultHttpxClient(event_hooks={"response": [_capture_headers]}, **kw)
+
 # Agent -> settings attribute holding its virtual key. Agents not listed (peer stubs) have no model access.
 IDENTITIES = {"AG-02": "litellm_sales_api_key", "AG-04": "litellm_procurement_api_key",
               "evaluation": "litellm_eval_api_key", "dev": "litellm_dev_api_key"}
@@ -307,7 +327,7 @@ class GatewayClient:
             if c is None or c.api_key != key:
                 # An explicit api_key is "total" in SDK 2.x: no ANTHROPIC_API_KEY / AUTH_TOKEN / profile is read from the
                 # environment, so no ambient credential can ride along to the gateway.
-                c = anthropic.Anthropic(base_url=s.litellm_base_url, api_key=key, max_retries=0,
+                c = anthropic.Anthropic(base_url=s.litellm_base_url, api_key=key, max_retries=0, http_client=http_client(),
                                         timeout=s.llm_request_timeout_seconds)
                 self._clients[ck] = c
             return c

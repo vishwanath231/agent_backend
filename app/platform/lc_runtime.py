@@ -1,28 +1,41 @@
-"""LangChain runtime for ONE model step (ADR-023; plan-langchain-guardrails.md, Part B).
+"""LangChain runtime for ONE model step (ADR-023, amended by Phase 1 of langchain-langgraph-assessment.md).
 
 `llm.structured` keeps everything around the model step: pause and budget checks, routing, fallback, escalation and
 the agent_runs record. With LLM_RUNTIME=langchain (default) the step itself, the tool loop plus the structured answer,
 runs here as a LangChain `create_agent`. LLM_RUNTIME=sdk runs `llm._call_sdk` instead (comparison and rollback).
 Both runtimes send the same requests and enforce the same rules; tests/test_llm_gateway.py runs on both.
 
-What LangChain does here: the agent loop (model -> read tools -> model), message bookkeeping, parallel tool dispatch.
-What stays in app code, as middleware around every call:
+LangChain built-ins used (supported patterns, langchain 1.5.2):
+* `response_format=ProviderStrategy(schema, strict=True)`: Claude native structured output. langchain-anthropic
+  builds `output_config.format` with the same `anthropic.transform_schema` the sdk runtime uses (byte-identical
+  requests, tested). Always EXPLICIT: our model names are gateway aliases without a model profile, so automatic
+  selection would fall back to ToolStrategy (an extra tool the gateway's tool-allowlist rejects).
+* `ModelRefusalMiddleware`: a refusal raises ModelRefusalError (also from inside a structured-output parse error).
+* `ModelCallLimitMiddleware(run_limit=1 + MAX_TOOL_ROUNDS, exit_behavior="error")`: at most 4 tool rounds.
 
+App middleware kept on purpose (no framework equivalent):
+* ToolGuardMiddleware
+  - before_model: more than MAX_TOOL_DENIALS refused tool calls stops the step (TOOL_NOT_ALLOWED). It runs before
+    the call limit, as in the sdk runtime.
+  - wrap_tool_call: the arguments of every call are validated against the tool's typed model (extra=forbid), and the
+    call is authorised again by tools.call (agent allowlist, skill allowed_tools, kind=LLM read tools only). Results
+    come back as <untrusted_data>. LangGraph runs parallel tool calls in threads, so execution is serialised with a
+    lock (one DB session). The placeholder StructuredTools exist only so that LangGraph knows the tool names; this
+    middleware answers every call and never calls the placeholder.
 * GatewayCallMiddleware (wrap_model_call)
   - the SAME Anthropic SDK client as the sdk runtime: gateway URL, the calling agent's virtual key, SDK retries 0;
-  - the app's admission slot per agent, retry policy (classify, retry-after, full jitter), and deadline;
-  - the gateway's call id, model name and cost (response headers), tokens, INR cost into the AgentRun as it goes;
-  - stop reasons: refusal -> LLM_REFUSED, max_tokens -> SCHEMA_INVALID, tool_use with no tools offered -> SCHEMA_INVALID;
-  - limits: at most MAX_TOOL_ROUNDS + 1 model calls, at most MAX_TOOL_DENIALS refused tool calls.
-  A gateway guardrail block (category guardrail_blocked) is not retried: it surfaces at once (decision D3).
-* ToolGuardMiddleware (wrap_tool_call)
-  - every tool call is validated against the tool's typed argument model (extra=forbid) and authorised again by
-    tools.call (agent allowlist, skill allowed_tools, kind=LLM read tools only); results return as <untrusted_data>;
-  - LangGraph runs parallel tool calls in threads: execution is serialised with a lock (one DB session).
+  - the app's admission slot per agent, retry policy (classify, retry-after, full jitter) and deadline. A gateway
+    guardrail block (guardrail_blocked) is not retried (decision D3);
+  - the gateway's call id, model and cost, read from the response headers through the public httpx hook in
+    llm_client (no private LangChain method), plus tokens and INR cost, recorded on the AgentRun. This includes calls
+    whose output then fails to parse or is a refusal;
+  - a tool call when no tool was offered -> SCHEMA_INVALID (business rule).
 
-Not used on purpose: LangChain retry, fallback, PII and call-limit middleware (they would duplicate or contradict the
-app's single retrying layer and the gateway guardrails), checkpointers and stores (no LangGraph persistence),
-LangSmith (tracing is forced off and refused in production).
+Not used on purpose:
+* LangChain retry and fallback middleware: retries stay in one layer, and fallback is routing policy (ADR-016).
+* PII middleware: the gateway guardrails do this (ADR-024).
+* Checkpointers and stores: no LangGraph persistence.
+* LangSmith: tracing is forced off, and refused in production.
 """
 from __future__ import annotations
 
@@ -41,11 +54,14 @@ for _var in ("LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2", "LANGCHAIN_TRACING", "
 
 import anthropic  # noqa: E402
 from langchain.agents import create_agent  # noqa: E402
-from langchain.agents.middleware import AgentMiddleware  # noqa: E402
+from langchain.agents.middleware import AgentMiddleware, ModelCallLimitMiddleware, ModelRefusalMiddleware  # noqa: E402
+from langchain.agents.middleware.model_call_limit import ModelCallLimitExceededError  # noqa: E402
+from langchain.agents.structured_output import ProviderStrategy, StructuredOutputValidationError  # noqa: E402
 from langchain_anthropic import ChatAnthropic  # noqa: E402
+from langchain_core.exceptions import ModelRefusalError  # noqa: E402
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage  # noqa: E402
 from langchain_core.tools import StructuredTool  # noqa: E402
-from pydantic import BaseModel, PrivateAttr, ValidationError  # noqa: E402
+from pydantic import BaseModel, ValidationError  # noqa: E402
 
 from app.core.config import get_settings  # noqa: E402
 from app.core.errors import ToolError  # noqa: E402
@@ -53,7 +69,7 @@ from app.platform import llm_client  # noqa: E402
 from app.platform.llm_client import STREAM_ABOVE_MAX_TOKENS, CallContext, GatewayClient, LLMResult  # noqa: E402
 
 log = logging.getLogger(__name__)
-RECURSION_LIMIT = 25  # LangGraph steps; MAX_TOOL_ROUNDS bounds the loop well before this
+RECURSION_LIMIT = 50  # LangGraph steps (about 4 per round: 2 before_model hooks, model, tools); the call limit stops at 5 calls
 MODELS_BUILT = 0  # number of LangChain chat models created in this process (tests: mock mode builds none)
 _built_lock = threading.Lock()
 
@@ -79,24 +95,23 @@ class LCResult(LLMResult):
 
 
 class GatewayChatAnthropic(ChatAnthropic):
-    """ChatAnthropic that keeps the raw response headers of each call (LiteLLM call id, model name, cost).
-    LangChain itself exposes only LangSmith gateway headers."""
+    """ChatAnthropic that does not send `tools: []`.
 
-    _last_headers: dict[str, str] = PrivateAttr(default_factory=dict)
+    With a response format, create_agent always calls `bind_tools`, also with no tools. The sdk runtime sends no
+    `tools` key in that case, so neither do we. This overrides the public `bind_tools` only."""
 
-    def _create(self, payload: dict) -> Any:
-        self._last_headers = {}
-        raw = super()._create(payload)
-        self._last_headers = {k.lower(): v for k, v in raw.headers.items()}
-        return raw
+    def bind_tools(self, tools, **kwargs):
+        if not tools:
+            kwargs = {k: v for k, v in kwargs.items() if k not in {"tool_choice", "parallel_tool_calls", "strict"}}
+            return self.bind(**kwargs)
+        return super().bind_tools(tools, **kwargs)
 
 
 @dataclass
 class _StepState:
-    """Mutable state of one model step, shared by its two middleware (never across steps)."""
+    """Mutable state of one model step, shared by its middleware (never across steps)."""
 
     run: Any  # AgentRun being filled
-    calls: int = 0
     totals: list[int] = field(default_factory=lambda: [0, 0])
     cost_inr: Decimal = Decimal(0)
     denials: list[str] = field(default_factory=list)
@@ -108,62 +123,62 @@ class _StepState:
 
 # ------------------------------------------------------------------ middleware
 class GatewayCallMiddleware(AgentMiddleware):
-    def __init__(self, ctx: CallContext, alias: str, model: GatewayChatAnthropic, defs: list[dict], state: _StepState,
-                 deadline: float):
+    def __init__(self, ctx: CallContext, alias: str, defs: list[dict], state: _StepState, deadline: float):
         super().__init__()
-        self.ctx, self.alias, self.model, self.defs, self.state, self.deadline = ctx, alias, model, defs, state, deadline
+        self.ctx, self.alias, self.defs, self.state, self.deadline = ctx, alias, defs, state, deadline
 
     def wrap_model_call(self, request, handler):
-        from app.platform.llm import MAX_TOOL_DENIALS, MAX_TOOL_ROUNDS
-
-        st = self.state
-        if len(st.denials) > MAX_TOOL_DENIALS:
-            raise ToolError(f"model requested tools it may not use: {sorted(set(st.denials))}", code="TOOL_NOT_ALLOWED",
-                            extra={"retryable": False, "usage": st.usage()})
-        if st.calls >= MAX_TOOL_ROUNDS + 1:
-            raise ToolError(f"no answer after {MAX_TOOL_ROUNDS} tool rounds", code="SCHEMA_INVALID", extra={"retryable": False})
-        st.calls += 1
         # The app's own tool definitions (strict schemas, identical to the sdk runtime), not LangChain's conversion.
-        req = request.override(tools=self.defs, tool_choice="auto") if self.defs else request
-        resp, retries, t0 = self._call_with_retries(req, handler)
+        # With ProviderStrategy, create_agent passes `model_settings` (not request.tool_choice) to bind_tools.
+        req = request.override(tools=self.defs, model_settings={**request.model_settings, "tool_choice": "auto"}) if self.defs else request
+        sink: dict = {}
+        token = llm_client.response_sink.set(sink)
+        try:
+            resp, retries, t0 = self._call_with_retries(req, handler, sink)
+        except StructuredOutputValidationError as exc:
+            # the model answered, but its text is not the schema (or a refusal / cut-off): cost it, then let the
+            # refusal middleware and run_step classify it
+            if exc.ai_message is not None:
+                self._account(exc.ai_message, sink, self._retries, self._t0)
+            raise
+        finally:
+            llm_client.response_sink.reset(token)
         msg = next((m for m in reversed(resp.result) if isinstance(m, AIMessage)), None)
         if msg is None:
-            raise ToolError("model returned no message", code="SCHEMA_INVALID", extra={"usage": st.usage()})
-        self._account(msg, retries, t0)
-        usage = st.usage()
-        stop = st.last.stop_reason
-        if stop == "refusal":
-            raise ToolError("model declined the request; routed to human queue", code="LLM_REFUSED", extra={"usage": usage})
-        if stop == "max_tokens":
+            raise ToolError("model returned no message", code="SCHEMA_INVALID", extra={"usage": self.state.usage()})
+        self._account(msg, sink, retries, t0)
+        usage = self.state.usage()
+        if self.state.last.stop_reason == "max_tokens":
             raise ToolError("model output was cut off", code="SCHEMA_INVALID", extra={"usage": usage})
         if msg.tool_calls and not self.defs:
             raise ToolError("model asked for a tool although none was offered", code="SCHEMA_INVALID", extra={"usage": usage})
         return resp
 
-    def _call_with_retries(self, req, handler):
+    def _call_with_retries(self, req, handler, sink: dict):
         """Admission slot + the app's retry policy around one model call (same rules as GatewayClient.create)."""
         s = get_settings()
-        retries, t0 = 0, time.monotonic()
+        self._retries, self._t0 = 0, time.monotonic()
         with llm_client.admission.slot(self.ctx.agent_id, min(s.llm_admission_wait_s, max(0.1, self.deadline - time.monotonic()))):
             while True:
+                sink.clear()
                 try:
-                    return handler(req), retries, t0
+                    return handler(req), self._retries, self._t0
                 except anthropic.APIError as exc:  # LangChain re-raises SDK errors as subclasses: classified as before
                     err = llm_client.classify(exc)
-                    err.retries = retries
-                    wait = GatewayClient._next_wait(err, retries, self.deadline)
+                    err.retries = self._retries
+                    wait = GatewayClient._next_wait(err, self._retries, self.deadline)
                     log.warning("llm call failed agent=%s purpose=%s alias=%s category=%s status=%s retry=%s wait=%s call_id=%s runtime=langchain",
-                                self.ctx.agent_id, self.ctx.purpose, self.alias, err.category, err.status, retries, wait, err.call_id)
+                                self.ctx.agent_id, self.ctx.purpose, self.alias, err.category, err.status, self._retries, wait, err.call_id)
                     if wait is None:
                         raise err from exc
                     llm_client._sleep(wait)
-                    retries += 1
+                    self._retries += 1
 
-    def _account(self, msg: AIMessage, retries: int, t0: float) -> None:
+    def _account(self, msg: AIMessage, sink: dict, retries: int, t0: float) -> None:
         from app.platform.llm import _cost_inr
 
         st, run = self.state, self.state.run
-        h = self.model._last_headers
+        h = sink.get("headers") or {}
         raw_usage = msg.response_metadata.get("usage") or {}
         tin = int(raw_usage.get("input_tokens", (msg.usage_metadata or {}).get("input_tokens", 0)) or 0)
         tout = int(raw_usage.get("output_tokens", (msg.usage_metadata or {}).get("output_tokens", 0)) or 0)
@@ -188,6 +203,14 @@ class ToolGuardMiddleware(AgentMiddleware):
         super().__init__()
         self.db, self.ctx, self.by_name, self.state = db, ctx, by_name, state
         self._lock = threading.Lock()
+
+    def before_model(self, state, runtime):
+        from app.platform.llm import MAX_TOOL_DENIALS
+
+        if len(self.state.denials) > MAX_TOOL_DENIALS:
+            raise ToolError(f"model requested tools it may not use: {sorted(set(self.state.denials))}", code="TOOL_NOT_ALLOWED",
+                            extra={"retryable": False, "usage": self.state.usage()})
+        return None
 
     def wrap_tool_call(self, request, handler):
         """Executes the call itself (the placeholder tool's function never runs): validated, re-authorised, wrapped."""
@@ -228,11 +251,12 @@ def _placeholder(name: str, spec) -> StructuredTool:
 # ------------------------------------------------------------------ the step
 def run_step(db, ctx: CallContext, alias: str, system: str, content: str, schema: type[BaseModel], output_format: dict,
              route, deadline: float, tool_ids: list[str] | None, run) -> tuple[BaseModel, LCResult]:
-    """One routed model step on LangChain. Same contract as llm._call_sdk: returns (validated output, last call)."""
+    """One routed model step on LangChain. Same contract as llm._call_sdk: returns (validated output, last call).
+    `output_format` is not used here: ProviderStrategy derives the identical format from `schema`."""
     global MODELS_BUILT
-    from app.platform.llm import tool_definitions
+    from app.platform.llm import MAX_TOOL_ROUNDS, tool_definitions
 
-    if tracing_enabled():  # belt and braces: the module forces it off, a later env change must not turn it on
+    if tracing_enabled():  # belt and braces: the module forces it off, a later change in code must not turn it on
         raise ToolError("LangSmith tracing is enabled; refused (prompts are business data)", code="LLM_INVALID_REQUEST",
                         extra={"retryable": False})
     if route.max_output_tokens > STREAM_ABOVE_MAX_TOKENS:
@@ -243,19 +267,33 @@ def run_step(db, ctx: CallContext, alias: str, system: str, content: str, schema
     state = _StepState(run=run)
     model = GatewayChatAnthropic(
         model=alias, client=llm_client.client().sdk(llm_client.identity_for(ctx.agent_id)),
-        max_tokens=route.max_output_tokens, output_config={"format": output_format},
-        model_kwargs={"extra_body": {"litellm_metadata": {"tags": ctx.tags()}}})
+        max_tokens=route.max_output_tokens, model_kwargs={"extra_body": {"litellm_metadata": {"tags": ctx.tags()}}})
     with _built_lock:
         MODELS_BUILT += 1
     agent = create_agent(
         model, tools=[_placeholder(n, spec) for n, spec in by_name.items()], system_prompt=system,
-        middleware=[GatewayCallMiddleware(ctx, alias, model, defs, state, deadline), ToolGuardMiddleware(db, ctx, by_name, state)])
-    result = agent.invoke({"messages": [HumanMessage(content=content)]}, config={"recursion_limit": RECURSION_LIMIT})
-    final = result["messages"][-1]
-    if not isinstance(final, AIMessage) or state.last is None:
-        raise ToolError("model step ended without an answer", code="SCHEMA_INVALID", extra={"usage": state.usage()})
+        response_format=ProviderStrategy(schema, strict=True),
+        # order matters: before_model hooks run in this order (denials before the call limit, as in the sdk runtime);
+        # wrap_model_call nests first-outermost (refusal check outside the app's call/retry/accounting layer)
+        middleware=[ToolGuardMiddleware(db, ctx, by_name, state),
+                    ModelCallLimitMiddleware(run_limit=MAX_TOOL_ROUNDS + 1, exit_behavior="error"),
+                    ModelRefusalMiddleware(),
+                    GatewayCallMiddleware(ctx, alias, defs, state, deadline)])
     try:
-        return schema.model_validate_json(final.text), state.last
-    except ValidationError as exc:
+        result = agent.invoke({"messages": [HumanMessage(content=content)]}, config={"recursion_limit": RECURSION_LIMIT})
+    except ModelRefusalError as exc:
+        raise ToolError("model declined the request; routed to human queue", code="LLM_REFUSED",
+                        extra={"usage": state.usage()}) from exc
+    except ModelCallLimitExceededError as exc:
+        raise ToolError(f"no answer after {MAX_TOOL_ROUNDS} tool rounds", code="SCHEMA_INVALID",
+                        extra={"retryable": False, "usage": state.usage()}) from exc
+    except StructuredOutputValidationError as exc:
+        stop = (exc.ai_message.response_metadata.get("stop_reason") if exc.ai_message is not None else None)
+        if stop == "max_tokens":
+            raise ToolError("model output was cut off", code="SCHEMA_INVALID", extra={"usage": state.usage()}) from exc
         raise ToolError("model output failed schema validation", code="SCHEMA_INVALID",
-                        extra={"usage": state.usage(), "validation": str(exc)[:2000]}) from exc
+                        extra={"usage": state.usage(), "validation": str(exc.source)[:2000]}) from exc
+    out = result.get("structured_response")
+    if not isinstance(out, schema) or state.last is None:
+        raise ToolError("model step ended without an answer", code="SCHEMA_INVALID", extra={"usage": state.usage()})
+    return out, state.last

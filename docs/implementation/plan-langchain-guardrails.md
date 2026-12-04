@@ -146,8 +146,8 @@ capability (deterministic code)
 | Plan said | Built | Why |
 |---|---|---|
 | ADR-017 | **ADR-023** (runtime) and **ADR-024** (guardrails) | ADR-017 was already taken (approval-gated follow-ups) |
-| `response_format = ProviderStrategy(schema)` | `output_config.format` from `anthropic.transform_schema` on the model, validated by the app's Pydantic schema | identical requests and error codes to the SDK runtime; with `ProviderStrategy`, LangChain parses inside the model call, so a refusal would surface as a parse error |
-| `ModelCallLimitMiddleware` | the round limit inside `GatewayCallMiddleware` | it must raise the app's `SCHEMA_INVALID` after exactly 1 + 4 calls, as the SDK runtime does |
+| `response_format = ProviderStrategy(schema)` | first built with `output_config.format` on the model; **superseded by Phase 1 (04-Dec-2026): explicit `ProviderStrategy` adopted**, see ADR-023 amendment | identical requests and error codes to the SDK runtime; with `ProviderStrategy`, LangChain parses inside the model call, so a refusal would surface as a parse error |
+| `ModelCallLimitMiddleware` | first a custom round limit; **superseded by Phase 1: `ModelCallLimitMiddleware` adopted** | it must raise the app's `SCHEMA_INVALID` after exactly 1 + 4 calls, as the SDK runtime does |
 | Content filters as `litellm_content_filter` | the same filter, subclassed in `guardrails/keep_tools.py` | LiteLLM 1.112.1 drops `strict: true` from tool definitions whenever a guardrail hands tools back (found by the existing harness test `test_tool_calling_through_the_gateway`) |
 | Skill evals unchanged | gateway-mode evals accept a `prompt-injection-screen` block as the safe outcome when the app's own detector agrees | D3 makes the three injection eval cases stop at the gateway; no skill content or version changed |
 | (not planned) | mock upstream directive `[[mock:rogue_tool=…]]` | needed to prove the response-side tool allowlist |

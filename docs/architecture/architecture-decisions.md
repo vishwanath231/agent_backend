@@ -177,9 +177,29 @@ Decimals use unconstrained `numeric`, so the stored scale, and therefore approva
 
 **Not adopted:**
 - Running the workflows themselves as LangGraph agents (D1). Business decisions would move into a model loop, against rule 1.
-- LangChain `ProviderStrategy` / `response_format`. Its schema conversion and error handling differ from the app's, and refusals would surface as parse errors.
-- LangChain retry, fallback, PII and call-limit middleware. Retries must stay in one layer (ADR-016), fallbacks are routing policy, PII is a gateway guardrail (ADR-024), and limits must raise the app's error codes.
+- ~~LangChain `ProviderStrategy` / `response_format`~~ (withdrawn by the Phase 1 amendment below: the reasoning was wrong).
+- LangChain retry, fallback and PII middleware. Retries must stay in one layer (ADR-016), fallbacks are routing policy, and PII is a gateway guardrail (ADR-024). The call-limit and refusal middleware were adopted by the Phase 1 amendment.
 - Streaming on the LangChain runtime. No skill needs more than 16,000 output tokens; a larger request is refused with a pointer to `LLM_RUNTIME=sdk`.
+
+**Amendment, Phase 1 (user architecture decision, 04-Dec-2026; `langchain-langgraph-assessment.md` §0):**
+- **Standard framework:** LangChain is the standard agent framework for model interaction, structured output, middleware and tool orchestration. LangGraph stays an underlying dependency only, with no explicit LangGraph workflow orchestration unless a concrete business requirement justifies it.
+- **Structured output:** `response_format=ProviderStrategy(schema, strict=True)`, always set **explicitly**.
+  - langchain-anthropic builds `output_config.format` with the same `anthropic.transform_schema`, so requests are byte-identical to the SDK runtime. This was verified for all six model-output schemas, and for all three aliases through the real LiteLLM image.
+  - Auto-selection is never used: our aliases have no model profile, so LangChain would pick `ToolStrategy`, which adds a tool the gateway's allowlist rejects.
+  - The validated object comes from `structured_response`.
+  - Parse failures map to `SCHEMA_INVALID`; a cut-off (`stop_reason` `max_tokens`) is reported as such.
+- **Built-in middleware adopted:**
+  - `ModelRefusalMiddleware`: a refusal maps to `LLM_REFUSED`.
+  - `ModelCallLimitMiddleware(run_limit=5, exit_behavior="error")`: 1 + 4 tool rounds, mapped to `SCHEMA_INVALID`.
+  - Behaviour is identical to the SDK runtime, tested on both runtimes, including that refused tools on the last round still win over the round limit.
+- **No private LangChain methods:**
+  - Gateway headers (call id, model, cost) are captured by a public httpx response hook on the SDK client (`llm_client.http_client`).
+  - The `ChatAnthropic._create` override was removed. The subclass overrides only the public `bind_tools`, so tool-less requests carry no `tools: []`.
+  - A test fails if a private base method is overridden.
+- **Custom middleware kept,** because no framework equivalent exists:
+  - `GatewayCallMiddleware`: admission, retries with retry-after, deadline, accounting, and the no-tool-offered check;
+  - `ToolGuardMiddleware`: argument validation, re-authorisation, untrusted wrapping, the lock for parallel calls, and the refused-tools limit.
+- **Unchanged:** the SDK runtime (rollback) and the workflow engine, transactions, task queue, scheduler, approvals and execution controls.
 
 **Consequence:** four more direct dependencies (langchain, langchain-core, langchain-anthropic, langgraph) and their transitive packages, including the `langsmith` client, which is installed but disabled. About 4 ms more per model step, measured; negligible next to a model call. Upgrades of LangChain must re-run the parity suite. Details: `llm-gateway.md` ("Model step"), `plan-langchain-guardrails.md`.
 

@@ -258,3 +258,100 @@ def test_each_step_has_its_own_state_under_concurrency(gw, runtime):  # noqa: F8
     keys = {r.headers["authorization"].removeprefix("Bearer "): _body(r)["litellm_metadata"]["tags"] for r in gw["requests"]}
     assert set(keys) == {SALES, PROC}
     assert "agent:AG-02" in keys[SALES] and "agent:AG-04" in keys[PROC]
+
+
+# ------------------------------------------------------------------ Phase 1 (langchain-langgraph-assessment.md §5)
+def _output_schemas():
+    from app.agents.procurement.extraction import EtaExtraction, QuoteExtraction, SupplierClassification
+    from app.agents.sales.extraction import Classification, EnquiryExtraction, Intent
+
+    return [Classification, EnquiryExtraction, Intent, SupplierClassification, QuoteExtraction, EtaExtraction]
+
+
+def _sample(schema) -> dict:
+    """A valid answer for each model-output schema, with numbers as strings (as the skills require)."""
+    import typing
+
+    from pydantic.fields import FieldInfo  # noqa: F401
+
+    out = {}
+    for name, f in schema.model_fields.items():
+        if not f.is_required():
+            continue
+        ann = f.annotation
+        if typing.get_origin(ann) is typing.Literal:
+            out[name] = typing.get_args(ann)[0]
+        elif ann is float:
+            out[name] = 0.75
+        else:
+            out[name] = "x"
+    if "lines" in schema.model_fields:
+        out["lines"] = [{"product_text": "motor housing", "qty": "500", "target_price": "480.50"}]
+    if "unit_price" in schema.model_fields:
+        out["unit_price"] = {"value": "285.00", "locator": "line 4"}
+    return out
+
+
+def test_every_model_output_schema_is_sent_and_parsed_identically(gw, runtime):  # noqa: F811
+    """Explicit ProviderStrategy: the output_config sent equals anthropic.transform_schema(schema) for all six output
+    schemas, and LangChain's parsed result equals the app's own JSON-mode validation of the same text."""
+    import json
+
+    import anthropic
+
+    from app.platform import llm
+
+    runtime("langchain")
+    for i, schema in enumerate(_output_schemas()):
+        answer = _sample(schema)
+        gw["requests"].clear()
+        gw["responses"][:] = [ok(answer)]
+        with _db() as db:
+            out, _ = llm.structured(db, purpose=f"t.schema{i}", instructions="extract", content="x", schema=schema,
+                                    fixture=lambda _t, s=schema: s.model_validate(_sample(s)), agent_id="AG-02")
+        sent = _body(gw["requests"][0])
+        assert sent["output_config"] == {"format": {"type": "json_schema", "schema": anthropic.transform_schema(schema)}}, schema
+        assert out == schema.model_validate_json(json.dumps(answer)), schema
+
+
+@pytest.mark.parametrize("rt", ["sdk", "langchain"])
+def test_requests_without_tools_carry_no_tools_key(gw, runtime, rt):  # noqa: F811
+    from app.agents.sales import extraction as sx
+
+    runtime(rt)
+    gw["responses"].append(ok(CLASSIFY))
+    with _db() as db:
+        sx.classify(db, "hello", "AG-02", None)
+    body = _body(gw["requests"][0])
+    assert "tools" not in body and "tool_choice" not in body
+
+
+@pytest.mark.parametrize("rt", ["sdk", "langchain"])
+def test_denials_on_the_last_round_win_over_the_round_limit(gw, runtime, sa02_tools, rt):  # noqa: F811
+    """Four tool rounds, then a fifth turn with three refused tools: TOOL_NOT_ALLOWED (not the round limit)."""
+    from app.agents.sales.extraction import EnquiryExtraction, fixture_extract
+    from app.core.errors import ToolError
+    from app.models.master import Item
+    from app.platform import skills
+
+    runtime(rt)
+    with _db() as db:
+        item_id = db.execute(select(Item.id)).scalars().first()
+        bad = ok("", stop="tool_use", content=[{"type": "tool_use", "id": f"b{i}", "name": n, "input": {}}
+                                              for i, n in enumerate(["mail_send", "erp_po_create", "shell_exec"])])
+        gw["responses"] += [_tool_use("items_get", {"item_id": item_id}, f"t{i}") for i in range(4)] + [bad, ok(EXTRACT)]
+        with pytest.raises(ToolError) as ei:
+            skills.structured(db, agent_id="AG-02", purpose="sales.extract_enquiry", content="x", schema=EnquiryExtraction,
+                              fixture=fixture_extract, tools=["TL-SA-06"])
+    assert ei.value.code == "TOOL_NOT_ALLOWED"
+    assert len(gw["requests"]) == 5
+
+
+def test_no_private_langchain_method_is_overridden():
+    """Phase 1: the runtime may extend LangChain only through public methods (no `_create` and the like)."""
+    from app.platform import lc_runtime
+
+    for cls in (lc_runtime.GatewayChatAnthropic, lc_runtime.GatewayCallMiddleware, lc_runtime.ToolGuardMiddleware):
+        own = {n for n in vars(cls) if n.startswith("_") and not (n.startswith("__") and n.endswith("__")) and n != "_abc_impl"}
+        base_private = {n for n in own if any(n in vars(b) for b in cls.__mro__[1:])}
+        assert not base_private, f"{cls.__name__} overrides private base methods {base_private}"

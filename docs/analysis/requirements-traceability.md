@@ -131,6 +131,7 @@ The gateway is infrastructure requested on 03-Dec-2026. It serves existing requi
 | Gateway guardrails: credentials blocked, payment data masked, injection screened, tool allowlist (ADR-024) | `../litellm-gateway/config.yaml` `guardrails:`, `guardrails/*.py` | `tests/gateway/test_guardrails_gateway.py` (16), `tests/test_guardrails.py` (13) | TESTED (mock upstream); blocking also checked on the local gateway |
 | Guardrail block → no retry, no fallback, human review (D3) | `llm_client.classify`/`guardrail_of`, `runtime._guardrail_blocked` | `tests/test_guardrails.py` | TESTED |
 | LangChain model-step runtime, SDK runtime kept for rollback (ADR-023) | `app/platform/lc_runtime.py`, `llm._call`/`_call_sdk`, `LLM_RUNTIME` | `tests/test_lc_runtime.py` (17); `test_llm_gateway.py` + `tests/gateway` on both runtimes | TESTED (mock upstream); live NOT RUN (C2, needs approval) |
+| LangChain Phase 1: explicit ProviderStrategy, built-in refusal + call limit, no private LangChain methods (ADR-023 amendment) | `app/platform/lc_runtime.py`, `llm_client.http_client` | `tests/test_lc_runtime.py` (23), `tests/gateway/test_lc_runtime_gateway.py` (6) on both runtimes | TESTED (mock upstream); live NOT RUN (not approved) |
 | No LangSmith tracing / telemetry; no LangGraph persistence | `lc_runtime` env lock, `config._check_llm`, `pyproject.toml` | `tests/test_lc_runtime.py` (tracing tests) | TESTED |
 
 

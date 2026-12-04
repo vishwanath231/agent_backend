@@ -81,9 +81,10 @@ flowchart LR
       st -->|LLM_RUNTIME=langchain| lc
       st -->|LLM_RUNTIME=sdk| sdk[llm._call_sdk<br/>SDK loop]
       subgraph lc[lc_runtime.run_step: one model step]
-        ag[LangChain create_agent] --> gcm[GatewayCallMiddleware<br/>admission · retries · deadline<br/>headers · tokens · cost<br/>4 rounds · 2 denials]
-        ag --> tgm[ToolGuardMiddleware<br/>validate args · tools.call<br/>untrusted wrap · lock]
-        gcm --> cm[GatewayChatAnthropic<br/>same SDK client]
+        ag[LangChain create_agent<br/>ProviderStrategy schema, strict] --> bi[built-ins<br/>ModelCallLimit 5 · ModelRefusal]
+        ag --> gcm[GatewayCallMiddleware<br/>admission · retries · deadline<br/>tokens · cost · call id]
+        ag --> tgm[ToolGuardMiddleware<br/>≤2 denials · validate args · tools.call<br/>untrusted wrap · lock]
+        gcm --> cm[GatewayChatAnthropic<br/>same SDK client<br/>httpx hook: gateway headers]
       end
       tgm --> tools[tools.call<br/>agent + skill allowlist<br/>read-only]
       st --> gr[grounding · matching · policies]
@@ -110,22 +111,23 @@ sequenceDiagram
     L->>R: ctx, alias, system, content, schema, route, deadline, tools, AgentRun
     R->>A: invoke(HumanMessage(content))
     A->>G: model call 1
-    G->>G: denials ≤ 2? calls ≤ 5? admission slot
-    G->>W: POST /v1/messages (agent key, strict tools, output_config, tags)
+    A->>A: before_model: denials ≤ 2 (ToolGuard), calls ≤ 5 (ModelCallLimit)
+    G->>G: admission slot
+    G->>W: POST /v1/messages (agent key, strict tools, output_config from ProviderStrategy, tags)
     W->>W: pre-call guardrails
     W->>P: request (payment data masked)
     P-->>W: tool_use
     W->>W: post-call guardrails
-    W-->>G: 200 + x-litellm-call-id, cost
-    G->>G: account tokens/cost on AgentRun; stop reason checks
+    W-->>G: 200 + x-litellm-call-id, cost (captured by the httpx response hook)
+    G->>G: account tokens/cost on AgentRun; cut-off / no-tool-offered checks
     A->>T: tool calls (parallel threads)
     T->>T: lock · validate args · tools.call · wrap <untrusted_data>
     T-->>A: ToolMessages (one user turn)
     A->>G: model call 2
     G->>W: POST /v1/messages
     W-->>G: 200 JSON answer
-    A-->>R: final AIMessage
-    R->>R: schema.model_validate_json
+    A-->>R: structured_response (ProviderStrategy-validated)
+    Note over A,R: refusal → ModelRefusalError → LLM_REFUSED · parse error → SCHEMA_INVALID
     R-->>L: (output, last call)
     Note over G,W: guardrail 400 → GatewayError guardrail_blocked:<br/>no retry, no fallback → task blocked, human review
 ```

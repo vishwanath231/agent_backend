@@ -73,7 +73,8 @@ def gw(monkeypatch, fresh_db):
     def sdk(self, identity):
         c = real_sdk(self, identity)  # production construction: base_url, the identity's key, retries off
         assert c.max_retries == 0 and str(c.base_url).rstrip("/") == BASE
-        return c.with_options(http_client=httpx2.Client(transport=httpx2.MockTransport(handler)))
+        # the production HTTP client (with its header-capturing hook), only the transport is the mock
+        return c.with_options(http_client=llm_client.http_client(transport=httpx2.MockTransport(handler)))
 
     monkeypatch.setattr(llm_client.GatewayClient, "sdk", sdk)
     monkeypatch.setattr(llm_client, "_client", None)

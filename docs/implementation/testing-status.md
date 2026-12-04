@@ -2,6 +2,32 @@
 
 Only results that were actually executed are recorded here.
 
+## Phase 1: LangChain implementation hardened (ADR-023 amendment): 04-Dec-2026, branch `feat/langchain-guardrails`
+Explicit `ProviderStrategy`, `ModelRefusalMiddleware`, `ModelCallLimitMiddleware`; gateway headers via a public httpx response hook (private `ChatAnthropic._create` override removed). No dependency added (`pip check` clean). Mock upstream / in-process mock transport only, **0 tokens**.
+```
+tests/test_llm_gateway.py + test_lc_runtime.py + test_guardrails.py   sdk 111 passed · langchain 111 passed
+  new: all 6 model-output schemas → output_config == anthropic.transform_schema(schema), and ProviderStrategy result ==
+       app's JSON-mode validation; no `tools`/`tool_choice` key without tools (both runtimes); refused tools on the last
+       round win over the round limit (both runtimes); no private LangChain base method overridden
+tests/gateway (harness: real LiteLLM 1.112.1 image, guardrails on)     sdk 39 passed, 2 skipped · langchain 39 passed, 2 skipped
+  new test_lc_runtime_gateway.py: fast-, standard-, reasoning-model → identical upstream requests on both runtimes;
+       refusal → LLM_REFUSED, max_tokens → SCHEMA_INVALID "cut off", invalid JSON → SCHEMA_INVALID, each costed with call id
+full backend suite (excl. tests/gateway)                              sdk 350 passed · langchain 350 passed
+skill_eval on the harness (40 cases)                                  0 case differences between runtimes (3 injection cases = guardrail)
+ruff → All checks passed · skills check → 18 skills, 0 errors · pip check → No broken requirements
+latency per model step (60 calls, high-limit temporary harness key, two runs):
+  offline sdk 13.1 / 16.9 ms · langchain 23.3 / 21.8 ms; harness gateway sdk 48.5 / 50.3 ms · langchain 64.3 / 58.4 ms
+  (Phase 1 adds about 7 ms per step over the earlier LangChain runtime: 2 more graph steps + LangChain's parse)
+agent-frontend (no file changed): vitest 100 passed; Playwright mock project (Edge, own mock server :5175) 111 passed, 2 failed, 15 skipped (screenshots, opt-in):
+  a11y UI-SA-03 passed on re-run (flake); auth "next parameter" asserts localhost:5174 (suite must run on :5175, see entry below)
+```
+**Found while testing:**
+- With `ProviderStrategy`, create_agent passes `model_settings` (not `request.tool_choice`) to `bind_tools`, so `tool_choice: auto` was missing. The parity test caught it; it is now set through `model_settings`.
+- Each `before_model` hook is its own graph step, so the old recursion limit of 25 ran out before the 5-call limit. It is now 50; the call limit remains the bound.
+- A first benchmark run was skewed by the harness sales key's limit of 100 requests per minute (the app's retry waits). It was re-measured with a temporary high-limit test key.
+
+**Not run:** live model calls (not approved). Alias compatibility was checked through the real LiteLLM image with the mock upstream, not against Foundry.
+
 ## Gateway guardrails (ADR-024) + LangChain model-step runtime (ADR-023): 04-Dec-2026, branch `feat/langchain-guardrails`
 Mock upstream / in-process mock transport only. **0 tokens**: the real gateway's five keys show spend USD 0.00; the only requests sent to it were guardrail blocks (400, `x-litellm-response-cost: 0`) and admin listings.
 ```
