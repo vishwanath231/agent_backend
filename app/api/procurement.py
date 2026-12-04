@@ -370,6 +370,10 @@ def review_sq(sqid: str, body: SqPatch, request: Request, user: User = Depends(r
     if frozen:
         raise Conflict(f"{q.id} is selected in {frozen.id} ({frozen.status}); reject the selection before changing it",
                        code="QUOTE_FROZEN")
+    # Every corrected value is attributed to the reviewer with the reason (field_sources, audit): the API enforces the same
+    # rule as the review screen, so a direct API call cannot change a supplier's figures without a stated reason.
+    if len(body.note.strip()) < 5:
+        raise Invalid("say where the corrected values come from (note of at least 5 characters)", code="REASON_REQUIRED")
     if body.evidence is not None and not body.resolve:
         raise Invalid("evidence belongs to a resolution: select the review reasons it resolves", code="RESOLVE_REQUIRED")
     ch = body.model_dump(exclude_none=True, exclude={"note", "resolve", "evidence"}, mode="json")

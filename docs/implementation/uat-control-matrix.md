@@ -2,6 +2,8 @@
 
 _Prepared 04-Dec-2026 on branch `feat/stage2-operations`. Sources: AG-02 BRD §14 (UAT-SA-01…10), AG-04 BRD §13 (UAT-PR-01…08), P-04 §11 tests 1–7, plus the controls listed in review finding M-12._
 
+**Owner decision 05-Dec-2026: manual execution of the UAT is WAIVED** and replaced by automated acceptance (`automated-acceptance-report.md`). This does not mean the rows passed a business-owner UAT: every sign-off below stays unsigned and is recorded as WAIVED (owner decision), with the automated evidence and the cases that still need human judgment listed in the report.
+
 **Read this first.**
 - "Automated" means a test runs the control against PostgreSQL with the simulator mail adapter (`MAIL_MODE=simulator`, `ALLOW_EXTERNAL_SEND=false`) and passed in the run recorded in `testing-status.md`. No real email was sent.
 - **Business-owner UAT has not been performed for any row.** Every sign-off column says PENDING. A row becomes approved only when the named owner runs it, or reviews the evidence, and signs. Automated evidence does not replace that sign-off (P-10 §9).
