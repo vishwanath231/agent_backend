@@ -54,10 +54,40 @@ class IdempotencyRecord(Base):
 
 
 class Policy(Base, Audited):
+    """The policy value in force (implementation doc §16.3.33: "policy_value versioned, effective_from"). Every change is
+    first written as an append-only PolicyVersion; this row only mirrors the version that is currently effective."""
+
     __tablename__ = "policies"
     key: Mapped[str] = mapped_column(String(80), primary_key=True)
     value: Mapped[dict] = mapped_column(default=dict)
     description: Mapped[str | None] = mapped_column(Text)
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))  # effective version number
+    effective_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (CheckConstraint("version >= 1", name="version_positive"),)
+
+
+class PolicyVersion(Base):
+    """S-5 / JR-SEC-05 "Policy edits versioned and audited": one immutable row per policy version, with who changed it,
+    why, the recorded sponsor sign-off (UI-PL-06, P-08 §10) and from when it applies. Append-only (trigger + grants):
+    a scheduled version that should not apply is replaced by a newer version, never edited."""
+
+    __tablename__ = "policy_versions"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    key: Mapped[str] = mapped_column(String(80), index=True)
+    version: Mapped[int] = mapped_column(Integer)
+    value: Mapped[dict] = mapped_column()
+    effective_from: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    reason: Mapped[str] = mapped_column(Text)
+    sign_off_ref: Mapped[str | None] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    created_by: Mapped[str] = mapped_column(String(64))
+    __table_args__ = (
+        UniqueConstraint("key", "version", name="uq_policy_versions_key_version"),
+        CheckConstraint("version >= 1", name="version_positive"),
+        CheckConstraint("length(trim(reason)) > 0", name="reason_present"),
+        {"comment": "Append-only policy history (S-5, JR-SEC-05). UPDATE/DELETE rejected by trigger; runtime role has "
+                    "SELECT, INSERT only."},
+    )
 
 
 class AgentControl(Base, Audited):
@@ -84,6 +114,14 @@ class Workflow(Base, Audited):
     wait_kind: Mapped[str | None] = mapped_column(String(20))  # task|approval|event|human
     wait_key: Mapped[str | None] = mapped_column(String(200))
     wake_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # SLA (Stage 2, P-07 §2 "workflow ... sla_due_at", WF-01 §2.4): deadline of the open segment (quote pack), NULL
+    # while paused on customer-owned missing fields or once met; segment details live in state["sla"].
+    sla_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sla_breached_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        Index("ix_workflows_sla_open", "sla_due_at", postgresql_where=text("sla_due_at IS NOT NULL AND sla_breached_at IS NULL")),
+    )
 
 
 class Task(Base, Audited):
@@ -111,9 +149,14 @@ class Task(Base, Audited):
     trace_id: Mapped[str | None] = mapped_column(String(40), index=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # SLA (Stage 2, P-01 §5.1 "sla_due_at  Deadline", P-02 §5 "Notify owner when sla_due_at is missed"). Set only for
+    # capabilities with a documented SLA (policy `sla`); sla_breached_at is stamped once by JOB-05 (idempotent).
+    sla_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sla_breached_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
         Index("ix_tasks_queue", "status", "priority", "not_before"),
+        Index("ix_tasks_sla_open", "sla_due_at", postgresql_where=text("sla_due_at IS NOT NULL AND sla_breached_at IS NULL")),
         Index("ix_tasks_lease", "lease_expires_at", postgresql_where=text("status = 'in_progress'")),  # JOB-12 recovery
         # P-01 §5 / P-02 §3.1 task states (+ retry_wait for back-off, rejected for envelopes rejected by the agent)
         CheckConstraint("status IN ('created', 'assigned', 'in_progress', 'retry_wait', 'blocked', 'waiting_peer', "
@@ -296,8 +339,16 @@ class Approval(Base, Audited):
     related: Mapped[dict] = mapped_column(default=dict)
     trace_id: Mapped[str | None] = mapped_column(String(40), index=True)
     snapshot_id: Mapped[int | None] = mapped_column(ForeignKey("governance.artifact_snapshots.id"), index=True)
+    # S-5: the policy versions the requirement (band, roles, expiry) was derived from, e.g. {"approval_matrix": 3}.
+    # A policy change re-derives the requirement of pending approvals; nothing is approved under a version it was not
+    # checked against.
+    policy_versions: Mapped[dict] = mapped_column(default=dict, server_default=text("'{}'::jsonb"))
+    # SLA (Stage 2, WF-01 §2.4 "Approval 4 business hours", P-05 §6 "SLA clock visible. Escalation banner if overdue").
+    sla_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sla_breached_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     __table_args__ = (
         Index(None, "status", "action"),  # approval queue
+        Index("ix_approvals_sla_open", "sla_due_at", postgresql_where=text("status = 'pending' AND sla_due_at IS NOT NULL AND sla_breached_at IS NULL")),
         CheckConstraint("status IN ('pending', 'approved', 'rejected', 'changes_requested', 'expired', 'cancelled')",
                         name="status"),  # 16.3.26
         CheckConstraint("action IN ('AP-QUO-SEND', 'AP-DISC', 'AP-DEL-COMMIT', 'AP-RFQ-SEND', 'AP-SUP-SELECT', "

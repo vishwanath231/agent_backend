@@ -34,4 +34,8 @@ def test_finance_audit_access_is_read_only(login):
     for method, url in (("post", "/api/v1/audit"), ("put", "/api/v1/audit"), ("delete", "/api/v1/audit")):
         r = getattr(fin, method)(url) if method == "delete" else getattr(fin, method)(url, json={})
         assert r.status_code in {404, 405}, (method, r.status_code)
-    assert fin.put("/api/v1/policies/approval_bands", json={"value": {"B1_max": "1", "B2_max": "2"}}).status_code == 403
+    # Reading the audit log grants no write path. Finance's policy right (S-5) covers approval/financial policies only,
+    # with If-Match, reason and sign-off; operational policies stay with the platform administrator.
+    assert fin.put("/api/v1/policies/send_window", json={"value": {"enforce": True, "days": "Mon-Sat", "start": 9, "end": 19},
+                                                          "reason": "x"}, headers={"If-Match": "1"}).status_code == 403
+    assert fin.put("/api/v1/policies/approval_bands", json={"value": {"B1_max": "1", "B2_max": "2"}}).status_code == 428

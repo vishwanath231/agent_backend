@@ -12,8 +12,8 @@ from sqlalchemy.orm import Session
 from app.agents.procurement import capabilities as pc
 from app.agents.procurement import reports, service
 from app.agents.procurement import supplier_followups as sfu
-from app.api.deps import check_if_match, idempotent, page, require, row, rows
-from app.core.errors import Conflict, Invalid, NotFound, ToolError
+from app.api.deps import can, check_if_match, idempotent, page, require, row, rows
+from app.core.errors import Conflict, Invalid, NotFound, SendDeferred, ToolError
 from app.core.money import D
 from app.db import get_db
 from app.models.master import Item, MaterialShortage
@@ -22,7 +22,7 @@ from app.models.procurement import (
     Comparison, DelayRecord, PoConfirmation, PurchaseHistory, PurchaseOrder, PurchaseRequisition, PrLine, QualityIncident, Rfq,
     RfqSupplier, Supplier, SupplierFollowup, SupplierItem, SupplierQuotation,
 )
-from app.platform import approvals, artifacts, audit, events, policies, workflow
+from app.platform import approvals, artifacts, audit, events, execution, policies, workflow
 from app.platform.runtime import PRIORITY, enqueue
 
 router = APIRouter(prefix="/api/v1/procurement", tags=["procurement"])
@@ -588,6 +588,13 @@ def send_supplier_followup(sid: str, body: SupplierFollowupSendIn | None = None,
     sf = _sfu(db, sid)
     try:
         res = sfu.send(db, sf, user, expected_hash=body.artifact_hash if body else None)
+    except SendDeferred as exc:  # P-01 §11: outside the send window -> scheduled resend, nothing sent now
+        db.rollback()
+        sf = _sfu(db, sid)
+        t = execution.queue_resend(db, exc, "PRC.SEND_SUPPLIER_FOLLOWUP", {"supplier_followup_id": sf.id, "user_id": user.id}, user.id)
+        db.commit()
+        return JSONResponse(status_code=202, content=execution.deferred_response(exc, t, supplier_followup_id=sf.id,
+                                                                                approval_id=sf.approval_id))
     except ToolError:
         db.commit()  # keep the failed execution, its audit entry and the notification; then report the error
         raise
@@ -600,6 +607,12 @@ def send_supplier_followup(sid: str, body: SupplierFollowupSendIn | None = None,
 def supplier_followup_authorisation(sid: str, user: User = Depends(require("procurement.read")),
                                     db: Session = Depends(get_db)):
     return sfu.authorisation_record(db, _sfu(db, sid))
+
+
+@router.get("/summary")
+def procurement_summary(user: User = Depends(require("procurement.read")), db: Session = Depends(get_db)):
+    """D-PRC tile figures aggregated in SQL (review M-10): correct at any volume, with as_of."""
+    return reports.summary(db, can_see_approvals=can(user, "approvals.read"))
 
 
 @router.get("/reports/{kind}")

@@ -104,3 +104,19 @@ Open questions already recorded (OQ-01, 02, 05, 06, 12, 14, 15, 18–21, 24–28
 3. M-01…M-12 closed or explicitly deferred by the owner named in §6.
 4. Security findings F-01…F-04 closed; F-05…F-07 tracked as go-live blockers with their owners.
 5. `npm run check` (backend) and `npm run check` (frontend) pass; RTM updated with test names.
+
+## 9. Stage 2 status (04-Dec-2026, branch `feat/stage2-operations`)
+- **Delivered and tested:**
+  - S-5 policy governance (ADR-018);
+  - SLA tracking per WF-01 §2.4, on elapsed time because no working-hours calendar is documented (ADR-019, A-S2-SLA-1…3);
+  - server-side dashboard figures and the P-02 §10 daily summaries for both agents (ADR-021, A-S2-SUM-1);
+  - send-window enforcement, off by default (ADR-020, S-8 / OQ-17);
+  - automated UAT controls (`docs/implementation/uat-control-matrix.md`).
+- **Not changed by Stage 2:**
+  - the screen set (Stage 3). The only UI additions are columns, banners and an Agent monitor tab;
+  - the role matrix, apart from the S-5 split (`policies.financial_write` for Finance and Management, A-S5-1);
+  - real external sending. It remains off; no real email was sent.
+- **Still required before production acceptance (§8):**
+  - business-owner UAT sign-off on every row of the UAT control matrix. **All rows are PENDING**;
+  - the owners' answers on the Stage 2 assumptions;
+  - the Operations decision on send-window enforcement.

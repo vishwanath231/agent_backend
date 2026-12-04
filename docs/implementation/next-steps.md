@@ -4,7 +4,7 @@ In order:
 
 1. **Build and run the container** (B-05). `.env` now needs `SECRET_KEY`, `POSTGRES_ADMIN_PASSWORD`, `DB_MIGRATOR_PASSWORD`, `DB_APP_PASSWORD`, `DB_READONLY_PASSWORD` (a generated local `.env` exists). `docker compose up --build` runs db → one-shot `migrate` → app. Check that the app refuses to start if `migrate` fails, then `/readyz`, sign in, and run the mail-simulator path. The db service and the migrations were verified from the host; the image build was not run.
 2. **Decide OQ-18/OQ-19, then bring up the gateway and evaluate Claude** (B-01, B-02, ADR-016). Create role `litellm_gateway` and schema `litellm` in `manufacturing_agents` (`../litellm-gateway/scripts/init-litellm-db.sh`, superuser, once), set the upstream key, the model ids and the limits from the provider's quotas (in `../litellm-gateway/.env`) (`docs/infrastructure/litellm-setup.md`), `./run-local.sh` then `./provision-keys.sh` in `../litellm-gateway`, run `verify_models.py` and the approved live smoke test, then set `LLM_MODE=gateway`; first run a single enquiry through the mail simulator to confirm the connection, and keep `LLM_DAILY_BUDGET_INR` low. Run 20–50 anonymised enquiries and supplier quotes (email, PDF, Excel). Measure field accuracy and grounding drops, and red-team injection. The fixture provider stays the default for tests.
-3. **Close the test gaps in the RTM** (B-06): AP-DEL-COMMIT, AP-DISC, credit hold, follow-up send, unapproved-supplier selection (B3), FX, scanned PDF, reminders, lost stage, approval expiry/delegation, scheduler jobs.
+3. **Close the remaining test gaps** (B-06): AP-DEL-COMMIT, AP-DISC, credit hold, follow-up send, FX, lost stage, approval expiry and delegation are now tested (Stage 2, `uat-control-matrix.md`). Still open: scanned PDF, unapproved-supplier selection at B3, per-job tests for JOB-01/02/04/06/07/09–13, UAT-SA-03 history and the UAT-PR-03 tax line.
 4. **Frontend e2e** (B-07): a Playwright script for the Chapter 13 path through the UI.
 5. **Security before real mail**: AV scanning (DP-16), OIDC (DP-04), `COOKIE_SECURE=true` behind TLS, review CSP, rotate demo users out (`SEED_DEMO_DATA=false`).
 6. **Integrations** as dependencies arrive: mailbox (DP-03), ERP (DP-02), CRM (DP-01), real peer agents (DP-10…12). Each replaces a fixture behind the same contract and keeps `data_mode` honest.
@@ -28,3 +28,12 @@ Stage 1 is on branches `feat/stage1-governance` (agent-backend, agent-frontend),
 2. UAT with the Sales Head (follow-up approval flow, A-S2-1) and the Purchase Manager (A-S3-1, A-S3-2).
 3. Stage 2 (`docs/review/implementation-optimization-plan.md`): S-5 policy governance (moved first), SLA (M-01), aggregate dashboard KPIs (M-10), daily summaries (M-05), send-window enforcement (S-8 / P-01 §11), UAT control tests (M-12).
 4. Stage 3c must add the supplier follow-up UI (RFQ "Reminders" tab, delay pack "Send follow-up"). The API exists and is tested.
+
+
+## After Stage 2 (04-Dec-2026)
+Stage 2 is on branches `feat/stage2-operations` (both repositories). Next:
+1. Review and merge Stages 1 and 2 (no merge or push without authorisation).
+2. Business-owner UAT on `uat-control-matrix.md`: every row is PENDING. Sales Head and Purchase Manager also confirm A-S2-SLA-1/2/3 and A-S2-SUM-1; Finance and Management confirm A-S5-1.
+3. Operations decides OQ-17 (send-window hours) and whether to switch `send_window.enforce` on; a working-hours calendar, if one exists, goes into `sla.business_calendar`.
+4. Remaining Stage 2 items: 2.2 SQL paging, 2.4 reports, 2.5 agent health, 2.6, 2.7 (S-4), 2.8, 2.9.
+5. Then Stage 3 (frontend information architecture). Not started.

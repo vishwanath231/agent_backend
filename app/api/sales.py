@@ -12,12 +12,12 @@ from sqlalchemy.orm import Session
 
 from app.agents.sales import followups, reports, service
 from app.api.deps import can, check_if_match, idempotent, page, require, row, rows
-from app.core.errors import Conflict, Forbidden, Invalid, NotFound, ToolError
+from app.core.errors import Conflict, Forbidden, Invalid, NotFound, SendDeferred, ToolError
 from app.core.money import D
 from app.db import get_db
-from app.models.platform import MailMessage, User, Workflow
+from app.models.platform import MailMessage, Task, User, Workflow
 from app.models.sales import Customer, CustomerContact, Enquiry, EnquiryLine, Followup, Opportunity, Quotation
-from app.platform import artifacts, audit, workflow
+from app.platform import artifacts, audit, execution, policies, sla, workflow
 from app.platform.runtime import PRIORITY, enqueue
 
 router = APIRouter(prefix="/api/v1/sales", tags=["sales"])
@@ -34,10 +34,24 @@ def _enq(db: Session, user: User, eid: str) -> Enquiry:
     return e
 
 
+def _enquiry_sla(db: Session, e: Enquiry, wf: Workflow | None, p: dict) -> dict | None:
+    """The enquiry's current SLA clock: the quote-pack segment once the enquiry is structured, else the extraction
+    task's (WF-01 §2.4)."""
+    v = sla.workflow_view(db, wf, p)
+    if v is not None:
+        return v
+    if wf is None:
+        return None
+    t = db.execute(select(Task).where(Task.workflow_id == wf.id, Task.capability == "SALES.EXTRACT_ENQUIRY")
+                   .order_by(Task.created_at.desc())).scalars().first()
+    return sla.task_view(db, t, p) if t else None
+
+
 @router.get("/enquiries")
 def list_enquiries(status: str | None = None, q: str | None = None, page_no: int = 1, page_size: int = 50,
                    user: User = Depends(require("sales.read")), db: Session = Depends(get_db)):
     items = []
+    p = policies.get(db, "sla")
     for e in db.execute(select(Enquiry).order_by(Enquiry.created_at.desc())).scalars():
         if not _visible(user, e.owner_user_id) or (status and e.status != status):
             continue
@@ -48,6 +62,7 @@ def list_enquiries(status: str | None = None, q: str | None = None, page_no: int
         r["products"] = "; ".join(f"{l.product_text} x {l.qty or '?'}" for l in lines)
         if q and q.lower() not in f"{e.id} {r['customer_name']} {r['products']}".lower():
             continue
+        r["sla"] = _enquiry_sla(db, e, db.get(Workflow, e.workflow_id) if e.workflow_id else None, p)
         items.append(r)
     return page(items, page_no, page_size)
 
@@ -65,6 +80,7 @@ def get_enquiry(eid: str, user: User = Depends(require("sales.read")), db: Sessi
     out["quotation"] = {"id": q.id, "version": q.version, "status": q.status, "grand_total": str(q.grand_total)} if q else None
     wf = db.get(Workflow, e.workflow_id) if e.workflow_id else None
     out["workflow"] = row(wf) if wf else None
+    out["sla"] = _enquiry_sla(db, e, wf, policies.get(db, "sla"))
     opp = db.execute(select(Opportunity).where(Opportunity.enquiry_id == e.id)).scalar_one_or_none()
     out["opportunity"] = row(opp) if opp else None
     return out
@@ -403,6 +419,12 @@ def send_followup(fid: str, body: FollowupSendIn | None = None, user: User = Dep
     f = _followup(db, user, fid)
     try:
         res = followups.send(db, f, user, expected_hash=body.artifact_hash if body else None)
+    except SendDeferred as exc:  # P-01 §11: outside the send window -> scheduled resend, nothing sent now
+        db.rollback()
+        f = _followup(db, user, fid)
+        t = execution.queue_resend(db, exc, "SALES.SEND_FOLLOWUP", {"followup_id": f.id, "user_id": user.id}, user.id)
+        db.commit()
+        return JSONResponse(status_code=202, content=execution.deferred_response(exc, t, followup_id=f.id, approval_id=f.approval_id))
     except ToolError:
         db.commit()  # keep the failed execution, its audit entry and the owner's notification; then report the error
         raise
@@ -415,6 +437,13 @@ def send_followup(fid: str, body: FollowupSendIn | None = None, user: User = Dep
 def followup_authorisation(fid: str, user: User = Depends(require("sales.read")), db: Session = Depends(get_db)):
     """Authorisation record: approver, role, time, exact message, version, approval, send result, trace (P-04 §8)."""
     return followups.authorisation_record(db, _followup(db, user, fid))
+
+
+@router.get("/summary")
+def sales_summary(user: User = Depends(require("sales.read")), db: Session = Depends(get_db)):
+    """D-SAL tile figures aggregated in SQL (review M-10): correct at any volume, scoped like the lists, with as_of."""
+    owner = None if can(user, "sales.all_rows") else user.id
+    return reports.summary(db, owner, can_see_approvals=can(user, "approvals.read"))
 
 
 @router.get("/reports/{kind}")

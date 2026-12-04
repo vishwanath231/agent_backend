@@ -117,3 +117,32 @@ Decimals use unconstrained `numeric`, so the stored scale, and therefore approva
 - The UI flow is: save → request approval → approve on the approval screen → send.
 - Authorisation records: `GET /sales/followups/{id}/authorisation`, `GET /procurement/supplier-followups/{id}/authorisation`.
 - Remaining at-least-once window: if the process dies after the provider accepted a message but before the commit, a retry can send again. This was already true of every execution-service send and needs provider-side idempotency (for example, an Outlook internet-message-id check).
+
+## ADR-018 Versioned policies with financial authority separated from platform administration
+**Status:** accepted (stakeholder decision S-5, "Complete Stage 1 Verification and Proceed with Stage 2", 04-Dec-2026). Resolves review finding F-03. **Decision:**
+- Every policy change writes a new row to the append-only `governance.policy_versions` (migration 0015; trigger + grants as for the audit log). The row holds the old and new value, the reason, the actor and the effective time. `governance.policies` keeps the current value for reads.
+- Approval and commercial keys (`policies.FINANCIAL`: bands, matrix, communication approvals, approval expiry, quotation rules, …) need `policies.financial_write` (Finance and Management, ASSUMPTION A-S5-1), a sign-off reference and `If-Match`. `platform_admin` keeps `policies.write` for operational keys only. No agent, tool or system actor has a write path to financial keys.
+- Values are validated per key before they are stored. A future `effective_from` is applied by JOB-14. When bands or the matrix change, pending approvals are re-derived; a decision against a stale requirement is refused.
+
+**Not adopted:** a second-approver workflow for policy changes (not required by S-5; the sign-off reference records the off-system signature); letting platform administrators edit financial keys "for emergencies" (P-04 §5.1).
+
+## ADR-019 SLA clocks on existing rows, watched by the existing scheduler
+**Status:** accepted (Stage 2, 04-Dec-2026; review M-01). **Decision:**
+- Deadlines are columns on the rows that already exist: `sla_due_at` and `sla_breached_at` on `agent_runtime.tasks`, `agent_runtime.workflows` and `governance.approvals` (migration 0016, additive, partial indexes on open clocks). No SLA table.
+- Values come only from the sources: WF-01 §2.4 (enquiry structured 15 min, quote pack 4 h, approval 4 h, send after approval 15 min; the clock pauses while customer-owned information is missing). They live in the operational, versioned policy `sla`. With no documented working-hours calendar, every clock runs on elapsed time (A-S2-SLA-1); a calendar can be set in the policy without code changes.
+- Times are stored in UTC and shown in IST. The API returns a computed clock (`open`, `overdue`, `paused`, `met`, `missed`, `stopped`) with due time, age and remaining or overdue seconds. Clocks end when the work completes or is cancelled; a superseded approval stops its clock.
+- JOB-05 (the existing "approval expiry and SLA watcher") claims overdue rows with `FOR UPDATE SKIP LOCKED`, stamps `sla_breached_at` once and notifies the owner, then the supervisor role (A-S2-SLA-3), with dedupe keys. One notification per breach, even with concurrent runners (`tests/test_postgres.py`).
+
+**Not adopted:** Celery, Redis or a timer service (the scheduler already holds a DB lock per job); business-hour arithmetic on invented hours.
+
+## ADR-020 Send-window enforcement at the execution service, by deferral
+**Status:** accepted (S-8; P-01 §11 "External emails send only in configured send windows unless approver overrides"), **enforcement off by default** (OQ-17 hours unapproved). **Decision:**
+- `execution.execute_send` (the only external writer) checks the window after verifying the approval. Outside it raises `SendDeferred`: nothing is sent, the approval is marked `execution_status = deferred`, the send task waits in `retry_wait` until the window opens, and the send-after-approval SLA moves to the opening.
+- The resend goes through the same capability and the same execution key, so it re-verifies the approval (expiry, hash, status) and sends at most once. A follow-up whose customer or supplier replied meanwhile is cancelled, not sent.
+- An approver of that approval (never the requester) can release a deferred send with a reason (`POST /approvals/{id}/send-window-override`); the override is stored on the approval and audited.
+- Deferral state lives on existing rows (task status, `not_before` and `error`; approval `execution_status` and `related`). No new table.
+
+## ADR-021 Dashboard figures and daily summaries computed on the server
+**Status:** accepted (Stage 2, 04-Dec-2026; review M-10, M-05). **Decision:**
+- `GET /sales/summary` and `GET /procurement/summary` return SQL aggregates with the same row visibility as the lists, `Decimal` money as strings, `as_of`, and an `unavailable` map. A figure the role may not see, or that no policy defines, is `null` with a reason, never `0`. Dashboards no longer count capped lists in the browser.
+- The P-02 §10 Daily Activity Summary is built by one deterministic builder for both agents (`platform/daily_summary.py`): exactly the six sections, no narrative. JOB-08 (19:00 IST) produces one artifact per agent and day (kind `daily_summary`, idempotent by file name, SHA-256 kept) and notifies the business owner once (`dsum|agent|date`). It is read in the Agent monitor ("Daily summaries" tab), not a new screen.

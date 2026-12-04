@@ -66,3 +66,11 @@ AP-DISC (UAT-SA-04), credit hold (SA-BR-04), AP-DEL-COMMIT, follow-up send recor
 | F-04 | **Resolved.** `finance` added to `audit.read` (read-only) | `tests/test_audit_access.py` (12) |
 | F-03 | Open. Planned as Stage 2 item 2.10 (S-5 approved) | — |
 | F-07 | Open. Planned for Stage 2 (P-01 §11 is definitive; window is ASSUMPTION per OQ-17) | — |
+
+## 6. Status after Stage 2 (04-Dec-2026, branch `feat/stage2-operations`)
+
+| ID | Status | Evidence |
+|---|---|---|
+| F-03 | **Resolved.** Financial policy keys need `policies.financial_write` (Finance, Management; A-S5-1), a reason, a sign-off reference and `If-Match`. Every change is an append-only version; pending approvals are re-derived. Platform admin keeps operational keys only; agents have no write path (ADR-018) | `tests/test_policy_management.py` (14) |
+| F-07 | **Implemented, off by default.** The execution service defers sends outside the window, re-sends at the opening after re-validating the approval, and lets an approver (not the requester) override with a reason. Enforcement waits for Operations to confirm the OQ-17 hours (ADR-020) | `tests/test_send_window.py` (7) |
+| §4 tests to add | Done except the B3 unapproved-supplier selection and per-job tests: AP-DISC, credit hold, AP-DEL-COMMIT, approval expiry, delegation, wrong-role approver, FX, PO send without approval, stub mailbox | `tests/test_uat_controls.py` (12), `docs/implementation/uat-control-matrix.md` |

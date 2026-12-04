@@ -138,8 +138,13 @@ def create(
         old.status = "cancelled"
         old.decisions = [*old.decisions, {"decision": "cancelled", "by": "system", "reason": "superseded",
                                           "at": now().isoformat()}]
-    band = None if policies.communication_rule(db, action) is not None else (band_override or band_for(db, amount))
+    comm = policies.communication_rule(db, action) is not None
+    band = None if comm else (band_override or band_for(db, amount))
     roles = required_roles(db, action, band)
+    # S-5: which policy versions this requirement comes from, and how the band was found (amount / fixed by the caller)
+    basis = "none" if comm else ("override" if band_override else ("amount" if amount is not None else "fixed"))
+    stamp = {**policies.versions_of(db, _requirement_keys(comm, basis)), "band_basis": basis,
+             "approval_expiry_days": policies.version_of(db, "approval_expiry_days")}
     days = int(policies.get(db, "approval_expiry_days")["days"])
     expires = now() + timedelta(days=days)
     if valid_until:
@@ -152,8 +157,11 @@ def create(
         artifact_id=artifact_id, artifact_version=artifact_version, artifact_hash=artifact_hash, package=package,
         required_roles=roles, stage=0, requested_by=requested_by, requested_for_user=requested_for_user,
         expires_at=expires, workflow_id=workflow_id, related=related or {}, trace_id=current_trace_id(),
-        created_by=requested_by,
+        created_by=requested_by, policy_versions=stamp,
     )
+    from app.platform import sla
+
+    sla.start_approval(db, apr)  # WF-01 §2.4 approval SLA, for the actions the `sla` policy lists
     db.add(apr)
     db.flush()
     audit.record(db, requested_by, "approval.requested", "approval", apr.id,
@@ -165,6 +173,89 @@ def create(
         notifications.notify(db, role=role, kind="approval_pending", title=f"{action} {artifact_id} ({band or 'communication'}) awaiting approval",
                              link=f"/approvals/{apr.id}", dedupe_key=f"apr|{apr.id}|0|{role}")
     return apr
+
+
+# ------------------------------------------------------------------ S-5: approvals follow the policy version in force
+def _requirement_keys(comm: bool, basis: str) -> list[str]:
+    if comm:
+        return ["communication_approvals"]
+    return ["approval_matrix", "approval_bands"] if basis == "amount" else ["approval_matrix"]
+
+
+def _requirement(db: Session, apr: Approval) -> tuple[str | None, list[list[str]], dict[str, Any]]:
+    """Band, approver roles and policy versions this approval needs under the policies in force now. A band fixed by
+    the caller (override, or no amount) is kept; approvals from before versioning keep their band (it may have been
+    an override, which was not recorded then)."""
+    comm = policies.communication_rule(db, apr.action) is not None
+    basis = "none" if comm else (apr.policy_versions or {}).get("band_basis") or "fixed"
+    band = None if comm else (band_for(db, apr.amount) if basis == "amount" else apr.band)
+    roles = required_roles(db, apr.action, band)
+    return band, roles, {**policies.versions_of(db, _requirement_keys(comm, basis)), "band_basis": basis}
+
+
+def _stale(db: Session, apr: Approval) -> bool:
+    stamp = apr.policy_versions or {}
+    comm = policies.communication_rule(db, apr.action) is not None
+    keys = _requirement_keys(comm, "none" if comm else stamp.get("band_basis") or "fixed")
+    return any(stamp.get(k) != policies.version_of(db, k) for k in keys)
+
+
+def _current_round(decisions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Decisions made under the current requirement (after the last policy change re-derived it)."""
+    idx = max((i for i, d in enumerate(decisions) if d.get("decision") == "policy_changed"), default=-1)
+    return decisions[idx + 1:]
+
+
+def rederive(db: Session, apr: Approval, actor: str, why: str) -> bool:
+    """Re-check one pending approval against the policies in force. Same requirement: the new versions are stamped
+    (revalidated). Different requirement: band/roles are replaced, earlier stage approvals no longer count (stage 0),
+    the change is recorded in the decision history and audit, and approvers + requester are told. Never approves.
+    Returns True when the requirement changed."""
+    if apr.status != "pending":
+        return False
+    try:
+        band, roles, stamp = _requirement(db, apr)
+    except Invalid as exc:  # cannot happen with a validated matrix; never leave an approval nobody can decide
+        apr.status = "cancelled"
+        apr.decisions = [*apr.decisions, {"decision": "cancelled", "by": actor, "at": now().isoformat(),
+                                          "reason": f"policy changed: {exc.detail}; request approval again"}]
+        apr.row_version += 1
+        audit.record(db, actor, "approval.cancelled_by_policy", "approval", apr.id, {"why": why, "error": exc.detail})
+        return True
+    new_stamp = {**(apr.policy_versions or {}), **stamp}
+    if band == apr.band and roles == apr.required_roles:
+        if new_stamp != (apr.policy_versions or {}):
+            apr.policy_versions = new_stamp
+            audit.record(db, actor, "approval.revalidated", "approval", apr.id, {"why": why, "policy_versions": new_stamp})
+        return False
+    old = {"band": apr.band, "required_roles": apr.required_roles, "stage": apr.stage,
+           "policy_versions": apr.policy_versions or {}}
+    apr.band, apr.required_roles, apr.stage, apr.policy_versions = band, roles, 0, new_stamp
+    apr.decisions = [*apr.decisions, {"decision": "policy_changed", "by": actor, "at": now().isoformat(), "reason": why,
+                                      "old": {"band": old["band"], "required_roles": old["required_roles"]},
+                                      "new": {"band": band, "required_roles": roles}}]
+    apr.row_version += 1
+    apr.updated_by = actor
+    audit.record(db, actor, "approval.requirement_changed", "approval", apr.id,
+                 {"why": why, "old": old, "new": {"band": band, "required_roles": roles, "policy_versions": new_stamp}})
+    title = f"{apr.action} {apr.artifact_id}: approval policy changed, decision needed under the new policy"
+    for role in roles[0]:
+        notifications.notify(db, role=role, kind="approval_pending", title=title, link=f"/approvals/{apr.id}",
+                             dedupe_key=f"aprpol|{apr.id}|{apr.row_version}|{role}")
+    if apr.requested_for_user:
+        notifications.notify(db, user_id=apr.requested_for_user, kind="approval_policy_changed", title=title,
+                             link=f"/approvals/{apr.id}", dedupe_key=f"aprpol|{apr.id}|{apr.row_version}|owner")
+    return True
+
+
+def revalidate_pending(db: Session, actor: str, why: str) -> dict[str, int]:
+    """Called in the same transaction that applies an approval policy version (put / JOB-14)."""
+    out = {"revalidated": 0, "requirement_changed": 0}
+    for apr in db.execute(select(Approval).where(Approval.status == "pending").order_by(Approval.id)
+                          .with_for_update()).scalars().all():
+        out["requirement_changed" if rederive(db, apr, actor, why) else "revalidated"] += 1
+    db.flush()
+    return out
 
 
 def _user_can_act(db: Session, user: User, roles: list[str]) -> tuple[bool, str | None]:
@@ -185,7 +276,7 @@ def can_decide(db: Session, user: User, apr: Approval) -> bool:
     right = policies.requester_may_approve(db, apr.action)
     if is_requester and not right:
         return False
-    if any(d.get("by") == user.id and d.get("decision") == "approve" for d in apr.decisions):
+    if any(d.get("by") == user.id and d.get("decision") == "approve" for d in _current_round(apr.decisions)):
         return False
     ok, _ = _user_can_act(db, user, apr.required_roles[apr.stage])
     return ok or (is_requester and right)
@@ -228,6 +319,12 @@ def decide(db: Session, approval_id: str, user: User, decision: str, reason: str
         raise Conflict("approval expired", code="APPROVAL_EXPIRED")
     if apr.status != "pending":
         raise Conflict(f"approval is {apr.status}", code="APPROVAL_NOT_PENDING")
+    # S-5: never decide under a policy version the requirement was not derived from (§19.12: role at decision time).
+    if _stale(db, apr) and rederive(db, apr, "system", "approval policy changed before this decision"):
+        db.flush()
+        raise Conflict("the approval policy changed; this approval now needs "
+                       f"{' then '.join('/'.join(st) for st in apr.required_roles)}. Reload and decide again",
+                       code="POLICY_CHANGED")
     if decision != "approve" and not (reason or "").strip():
         raise Invalid("reason is required to reject or request changes", code="REASON_REQUIRED")
     # P-04 §5.2: no self-approval, except where the matrix row explicitly lets the requester approve (requester_may_approve).
@@ -245,7 +342,7 @@ def decide(db: Session, approval_id: str, user: User, decision: str, reason: str
         allowed, basis, acting_roles = True, "requester", sorted(user.roles)
     if not allowed:
         raise Forbidden(f"requires one of {stage_roles}", code="NOT_APPROVER")
-    if any(d.get("by") == user.id and d.get("decision") == "approve" for d in apr.decisions):
+    if any(d.get("by") == user.id and d.get("decision") == "approve" for d in _current_round(apr.decisions)):
         raise Forbidden("same person cannot approve two stages", code="SELF_APPROVAL")
     # Hash binding: the decision must reference the exact content, and content must be unchanged.
     version, live_hash = current_hash(db, apr)
@@ -254,7 +351,8 @@ def decide(db: Session, approval_id: str, user: User, decision: str, reason: str
                        code="ARTIFACT_CHANGED", extra={"approval_hash": apr.artifact_hash, "current_hash": live_hash})
     rec = {"decision": decision, "by": user.id, "on_behalf_of": delegator, "reason": reason, "at": now().isoformat(),
            "stage": apr.stage, "ip": ip, "auth_method": auth_method, "artifact_hash": artifact_hash,
-           "roles": acting_roles, "basis": basis, "requester_approval": is_requester}
+           "roles": acting_roles, "basis": basis, "requester_approval": is_requester,
+           "policy_versions": apr.policy_versions or {}}
     apr.decisions = [*apr.decisions, rec]
     if decision == "approve" and apr.stage + 1 < len(apr.required_roles):
         apr.stage += 1

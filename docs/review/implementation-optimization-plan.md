@@ -112,3 +112,27 @@ That is **≈ 41.5 dd remaining**, or about 48 dd overall including the ≈ 6.75
 5. Send window (S-8).
 6. UAT control tests (1.5).
 7. The remaining 2.x items.
+
+## Progress and re-estimate (04-Dec-2026, after Stage 2 part 1)
+
+**Delivered** on branch `feat/stage2-operations` (both repositories, not merged or pushed). Evidence is in `testing-status.md`; decisions are ADR-018 to ADR-021.
+
+| Item | Planned | Actual | Note |
+|---|---|---|---|
+| 2.10 / S-5 policy governance | 2.5 | ≈ 2.5 | migration 0015, history UI |
+| 1.3 SLA | 3 | ≈ 3.5 | migration 0016 on three tables; UI badges and banners added |
+| 2.1 dashboard aggregates | 1.5 | ≈ 1.5 | both dashboards switched to the endpoints (part of 3b/3c done early) |
+| 2.3 daily summaries | 2 | ≈ 2.5 | includes the Agent monitor tab |
+| S-8 send window | 1 | ≈ 2 | deferral, resend, override and UI were more than the estimate |
+| 1.5 UAT control tests | 3 | ≈ 1.5 | many controls were already covered; 12 new tests and the matrix |
+| **Total** | **13** | **≈ 13.5** | |
+
+**Remaining effort:**
+- **Stage 2, rest ≈ 8.25 dd:** 2.2 (3), 2.4 (1), 2.5 (1), 2.6 (0.5), 2.7 (0.5, needs S-4), 2.8 (0.25), 2.9 (2).
+- **Stage 2 follow-ups ≈ 1.5 dd:** partial UAT rows (UAT-SA-03 history, UAT-PR-03 tax line) and per-job tests for the jobs without one.
+- **Stage 3 ≈ 12.5 dd:** 13 less 0.5, because both dashboards already read the summary endpoints.
+- **Stage 4 ≈ 7 dd.**
+
+That is **≈ 29.25 dd remaining**, down from 41.5. Overall it is ≈ 49.5 dd: 6.75 for Stage 1, 13.5 for Stage 2 so far, and 29.25 remaining. The increase of ≈ 1.5 dd over the previous 48 comes from SLA UI and the send-window work.
+
+Business-owner UAT effort is not in these figures. It is the owners' time, not developer time.

@@ -75,10 +75,16 @@ PERMISSIONS: dict[str, set[str]] = {
     "agents.control": {"agent_operator", "platform_admin"},
     "emergency_stop": {"agent_operator", "platform_admin", "management"},
     "policies.read": {"platform_admin", "agent_operator", "sales_head", "purchase_manager", "management", "finance", "auditor"},
-    "policies.write": {"platform_admin"},
+    "policies.write": {"platform_admin"},  # operational policies only (send window, LLM budget, procurement timers)
+    # S-5 / F-03: approval authority and commercial rules (policies.FINANCIAL). Not platform_admin: a technical
+    # administrator gets no financial authority (ASSUMPTION A-S5-1, P-04 §5.1 "to be signed by Finance").
+    "policies.financial_write": {"finance", "management"},
     "audit.read": {"auditor", "platform_admin", "management", "finance"},  # P-04 §8: Management, Finance and IT
     "mail.simulate": {"platform_admin", "agent_operator", "sales_exec", "sales_head", "purchase_exec", "purchase_manager"},
 }
+
+
+ROLES: frozenset[str] = frozenset().union(*PERMISSIONS.values())
 
 
 def has_perm(roles: list[str], perm: str) -> bool:

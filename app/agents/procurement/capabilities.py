@@ -713,11 +713,45 @@ def delay_manage(ctx: Ctx) -> Envelope:
 
 @capability("PRC.REPORT_DAILY", AG, "L4", timeout_s=60)
 def report_daily(ctx: Ctx) -> Envelope:
-    """OUT-PR-09/10 pending RFQ/PO report (JOB-07, PROPOSED capability name)."""
+    """OUT-PR-09/10 pending RFQ/PO report (JOB-07, PROPOSED capability name); with kind "summary", the P-02 §10 Daily
+    Activity Summary of AG-04, the procurement evening summary (JOB-08)."""
     from app.agents.procurement import reports
+
+    if ctx.input.get("kind") == "summary":
+        from app.platform import daily_summary
+
+        art = daily_summary.produce(ctx.db, AG, actor=AG)
+        return ok(AG, ctx.capability, f"daily activity summary {art.filename}", {"artifact_id": art.id})
 
     d = reports.pending(ctx.db)
     notifications.notify(ctx.db, role="purchase_manager", kind="daily_summary", title=f"Procurement pending {today_ist()}",
                          body=f"{len(d['rfqs_awaiting'])} supplier response(s) pending; {len(d['pos_open'])} open PO(s)",
                          link="/procurement/reports", dedupe_key=f"prc|{today_ist()}|{ctx.input.get('kind', 'daily')}")
     return ok(AG, ctx.capability, "procurement pending report", d)
+
+
+@capability("PRC.SEND_SUPPLIER_FOLLOWUP", AG, "L3", timeout_s=60)
+def send_supplier_followup_deferred(ctx: Ctx) -> Envelope:
+    """Scheduled resend of a supplier follow-up that the send window deferred (P-01 §11). Same send path, so the
+    approval, the stored message and the need to send (supplier replied, PO confirmed...) are re-checked."""
+    from app.core.errors import Conflict as ConflictError
+    from app.models.platform import Approval, User
+    from app.models.procurement import SupplierFollowup
+
+    db = ctx.db
+    sf = db.get(SupplierFollowup, ctx.input["supplier_followup_id"])
+    user = db.get(User, ctx.input["user_id"])
+    if sf is None or user is None:
+        return fail(AG, ctx.capability, "NOT_FOUND", "supplier follow-up or sender no longer exists")
+    try:
+        res = supplier_followups.send(db, sf, user)
+    except ConflictError as exc:
+        apr = db.get(Approval, sf.approval_id) if sf.approval_id else None
+        if apr is not None and apr.execution_status == "deferred":
+            apr.execution_status = "cancelled"
+        audit.record(db, AG, "execution.deferred_cancelled", "supplier_followup", sf.id, {"reason": exc.detail, "code": exc.code})
+        return ok(AG, ctx.capability, f"deferred send of {sf.id} cancelled: {exc.detail}", {"supplier_followup_id": sf.id, "cancelled": True})
+    except ToolError as exc:
+        return fail(AG, ctx.capability, exc.code, exc.detail)
+    return ok(AG, ctx.capability, f"supplier follow-up {sf.id} sent after the send window opened",
+              {"supplier_followup_id": sf.id, "execution_id": res.execution.id, "duplicate": res.duplicate})

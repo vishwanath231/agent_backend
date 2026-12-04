@@ -92,13 +92,13 @@ erDiagram
   identity__users ||--o{ master_data__customers : "owner_user_id"
   master_data__items ||--o{ master_data__material_shortages : "item_id"
   master_data__items ||--o{ master_data__price_list : "item_id"
-  master_data__suppliers ||--o{ master_data__purchase_history : "supplier_id"
   master_data__items ||--o{ master_data__purchase_history : "item_id"
+  master_data__suppliers ||--o{ master_data__purchase_history : "supplier_id"
   master_data__suppliers ||--o{ master_data__quality_incidents : "supplier_id"
   master_data__items ||--o{ master_data__routings : "item_id"
   master_data__items ||--o{ master_data__stock_balances : "item_id"
-  master_data__suppliers ||--o{ master_data__supplier_items : "supplier_id"
   master_data__items ||--o{ master_data__supplier_items : "item_id"
+  master_data__suppliers ||--o{ master_data__supplier_items : "supplier_id"
   master_data__customers ||--o{ master_data__customer_contacts : "customer_id"
   identity__users ||--o{ sales__enquiries : "owner_user_id"
   master_data__customers ||--o{ sales__enquiries : "customer_id"
@@ -106,11 +106,11 @@ erDiagram
   master_data__items ||--o{ sales__enquiry_lines : "item_id"
   sales__enquiries ||--o{ sales__opportunities : "enquiry_id"
   master_data__customers ||--o{ sales__opportunities : "customer_id"
-  master_data__customers ||--o{ sales__quotations : "customer_id"
   sales__enquiries ||--o{ sales__quotations : "enquiry_id"
+  master_data__customers ||--o{ sales__quotations : "customer_id"
   sales__quotations ||--o{ sales__followups : "quotation_id"
-  master_data__items ||--o{ sales__quotation_lines : "item_id"
   sales__quotations ||--o{ sales__quotation_lines : "quotation_id"
+  master_data__items ||--o{ sales__quotation_lines : "item_id"
 ```
 
 ## Procurement flow and its references
@@ -239,17 +239,17 @@ erDiagram
   master_data__items ||--o{ master_data__bom_lines : "component_item_id"
   master_data__items ||--o{ master_data__material_shortages : "item_id"
   master_data__items ||--o{ master_data__price_list : "item_id"
-  master_data__suppliers ||--o{ master_data__purchase_history : "supplier_id"
   master_data__items ||--o{ master_data__purchase_history : "item_id"
+  master_data__suppliers ||--o{ master_data__purchase_history : "supplier_id"
   master_data__suppliers ||--o{ master_data__quality_incidents : "supplier_id"
   master_data__items ||--o{ master_data__routings : "item_id"
   master_data__items ||--o{ master_data__stock_balances : "item_id"
-  master_data__suppliers ||--o{ master_data__supplier_items : "supplier_id"
   master_data__items ||--o{ master_data__supplier_items : "item_id"
+  master_data__suppliers ||--o{ master_data__supplier_items : "supplier_id"
   master_data__suppliers ||--o{ procurement__supplier_performance : "supplier_id"
   master_data__customers ||--o{ master_data__customer_contacts : "customer_id"
-  master_data__items ||--o{ procurement__procurement_requirements : "item_id"
   master_data__material_shortages ||--o{ procurement__procurement_requirements : "shortage_id"
+  master_data__items ||--o{ procurement__procurement_requirements : "item_id"
   procurement__procurement_requirements ||--o{ procurement__purchase_requisitions : "requirement_id"
   master_data__material_shortages ||--o{ procurement__purchase_requisitions : "shortage_id"
   procurement__purchase_requisitions ||--o{ procurement__pr_lines : "pr_id"
@@ -262,21 +262,21 @@ erDiagram
   master_data__suppliers ||--o{ procurement__supplier_quotations : "supplier_id"
   master_data__items ||--o{ procurement__supplier_quotations : "item_id"
   procurement__rfqs ||--o{ procurement__supplier_quotations : "rfq_id"
-  procurement__supplier_quotations ||--o{ procurement__comparison_rows : "supplier_quotation_id"
   procurement__comparisons ||--o{ procurement__comparison_rows : "comparison_id"
   master_data__suppliers ||--o{ procurement__comparison_rows : "supplier_id"
+  procurement__supplier_quotations ||--o{ procurement__comparison_rows : "supplier_quotation_id"
+  master_data__suppliers ||--o{ procurement__purchase_orders : "supplier_id"
   procurement__purchase_requisitions ||--o{ procurement__purchase_orders : "pr_id"
   procurement__comparisons ||--o{ procurement__purchase_orders : "comparison_id"
   procurement__supplier_quotations ||--o{ procurement__purchase_orders : "supplier_quotation_id"
-  master_data__suppliers ||--o{ procurement__purchase_orders : "supplier_id"
   procurement__purchase_orders ||--o{ procurement__delay_records : "po_id"
   procurement__purchase_orders ||--o{ procurement__po_confirmations : "po_id"
   procurement__purchase_orders ||--o{ procurement__po_lines : "po_id"
   master_data__items ||--o{ procurement__po_lines : "item_id"
+  procurement__rfqs ||--o{ procurement__supplier_followups : "rfq_id"
   procurement__delay_records ||--o{ procurement__supplier_followups : "delay_id"
   master_data__suppliers ||--o{ procurement__supplier_followups : "supplier_id"
   procurement__purchase_orders ||--o{ procurement__supplier_followups : "po_id"
-  procurement__rfqs ||--o{ procurement__supplier_followups : "rfq_id"
 ```
 
 ## Governance, integration, runtime and audit
@@ -315,6 +315,9 @@ erDiagram
   }
   governance__policies {
     varchar key PK
+  }
+  governance__policy_versions {
+    integer id PK
   }
   identity__users {
     varchar id PK

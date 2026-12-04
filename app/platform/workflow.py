@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from app.core.logging import current_trace_id, trace_id_var
 from app.core.timeutil import aware, now
 from app.models.platform import Approval, Task, Workflow
-from app.platform import audit, events
+from app.platform import audit, events, sla
 from app.platform.ids import next_id
 from app.platform.runtime import TERMINAL
 
@@ -130,6 +130,9 @@ def advance(db: Session, wf_id: str, resume: dict[str, Any] | None = None, max_s
             wf.status = "running"
             continue
         if isinstance(res, Finish):
+            st = dict(wf.state)
+            sla.complete_workflow(db, wf, st, f"workflow {res.status}")  # an open SLA segment ends with the workflow
+            wf.state = st
             _log_step(wf, step, res.status, res.note)
             wf.status = res.status
             wf.current_step = step

@@ -436,9 +436,15 @@ def followup_draft(ctx: Ctx) -> Envelope:
 
 @capability("SALES.REPORT_PIPELINE", AG, "L4", timeout_s=60)
 def report_pipeline(ctx: Ctx) -> Envelope:
-    """OUT-SA-07/08 daily pipeline and pending quotations summary (JOB-06/JOB-08)."""
+    """OUT-SA-07/08 daily pipeline and pending quotations (JOB-06); with kind "summary", the P-02 §10 Daily Activity
+    Summary of AG-02 (JOB-08)."""
     from app.agents.sales import reports
 
+    if ctx.input.get("kind") == "summary":
+        from app.platform import daily_summary
+
+        art = daily_summary.produce(ctx.db, AG, actor=AG)
+        return ok(AG, ctx.capability, f"daily activity summary {art.filename}", {"artifact_id": art.id})
     data = reports.pipeline(ctx.db)
     data["pending_quotes"] = reports.pending_quotes(ctx.db)
     notifications.notify(ctx.db, role="sales_head", kind="daily_summary", title=f"Sales pipeline {today_ist().isoformat()}",
@@ -454,3 +460,30 @@ def lost_analysis(ctx: Ctx) -> Envelope:
     with skills.execute(ctx.db, AG, "SKL-SA-08", capability=ctx.capability, purpose="lost_analysis", task_id=ctx.task.id):
         data = reports.lost_analysis(ctx.db)
     return ok(AG, ctx.capability, "lost analysis", data)
+
+
+@capability("SALES.SEND_FOLLOWUP", AG, "L3", timeout_s=60)
+def send_followup_deferred(ctx: Ctx) -> Envelope:
+    """Scheduled resend of a follow-up that the send window deferred (P-01 §11). Runs at the window opening through
+    the same send path, so the approval, the stored message and the need to send are checked again; a customer reply
+    in the meantime (follow-up skipped) cancels it."""
+    from app.core.errors import Conflict as ConflictError
+    from app.models.platform import Approval
+
+    db = ctx.db
+    f = db.get(Followup, ctx.input["followup_id"])
+    user = db.get(User, ctx.input["user_id"])
+    if f is None or user is None:
+        return fail(AG, ctx.capability, "NOT_FOUND", "follow-up or sender no longer exists")
+    try:
+        res = followups.send(db, f, user)
+    except ConflictError as exc:
+        apr = db.get(Approval, f.approval_id) if f.approval_id else None
+        if apr is not None and apr.execution_status == "deferred":
+            apr.execution_status = "cancelled"
+        audit.record(db, AG, "execution.deferred_cancelled", "followup", f.id, {"reason": exc.detail, "code": exc.code})
+        return ok(AG, ctx.capability, f"deferred send of {f.id} cancelled: {exc.detail}", {"followup_id": f.id, "cancelled": True})
+    except ToolError as exc:
+        return fail(AG, ctx.capability, exc.code, exc.detail)
+    return ok(AG, ctx.capability, f"follow-up {f.id} sent after the send window opened",
+              {"followup_id": f.id, "execution_id": res.execution.id, "duplicate": res.duplicate})

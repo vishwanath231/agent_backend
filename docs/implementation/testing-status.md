@@ -2,6 +2,40 @@
 
 Only results that were actually executed are recorded here.
 
+## Stage 2 (S-5, SLA, dashboards, daily summaries, send window, UAT controls): 04-Dec-2026, branch `feat/stage2-operations`
+Test DB `manufacturing_agents_test`, `LLM_MODE=mock`, `MAIL_MODE=simulator`, `ALLOW_EXTERNAL_SEND=false`. No real email was sent and no tokens were spent.
+```
+ruff check app tests scripts            → All checks passed
+app.migrate check (test DB at 0016)     → No new upgrade operations detected
+skills check                            → 18 skill(s), 0 error(s)
+full suite  pytest -q -rs               → 289 passed, 19 skipped, 0 failed (970 s)
+then tests/test_uat_controls.py alone   → 12 passed (two tests were added after the full run started; 10 of them were in it)
+  total for this code: 291 passed, 19 skipped
+  19 skipped = tests/gateway/test_gateway_integration.py (17): LITELLM_TEST_BASE_URL not set, gateway harness not running;
+               tests/gateway/test_live_smoke.py (2): needs LITELLM_LIVE_SMOKE=I_APPROVE_SPEND (explicit spend approval). No other skips.
+new files: test_policy_management (14), test_sla (9), test_send_window (7), test_dashboard_summary (4; 330 enquiries,
+           160 shortages), test_daily_summary (2), test_uat_controls (12); test_postgres + SLA watcher concurrency (1)
+```
+Dev database `manufacturing_agents` (`APP_ENV=development`, local; not production). No workers, seeds or sends were run against it.
+```
+backup  pg_dump -Fc --exclude-schema=litellm
+        → db-backups/manufacturing_agents-20261204-0943-at-0014-before-stage2-0015-0016.dump (280 KB, 57 tables), outside both repos
+python -m app.migrate                → 0014 → 0015_policy_versions → 0016_sla_tracking (head)
+python -m app.migrate check          → No new upgrade operations detected
+scripts/verify_database.py           → 16/16 checks passed (revision 0016; trg_policy_versions_immutable present; 9 policies)
+note: the new `sla` policy is not stored on the dev DB (no seed run); the code default applies until `seed_system` runs
+```
+agent-frontend, MSW mock mode (no backend; nothing leaves the browser):
+```
+npm run lint / typecheck → clean; npm run test → 8 files, 42 passed; npm run build → built; verify:dist → OK: no mock code in dist
+OpenAPI regenerated from the app (summaries, daily-summaries, send-window-override, sla fields) → npm run gen:api
+npx playwright test --project=mock → 68 passed, 14 skipped, 0 failed (8.3 min)
+  14 skipped = e2e/live.chapter13.spec.ts (needs E2E_LIVE=1 and E2E_PASSWORD) and e2e/screenshots.spec.ts (SCREENSHOTS=1)
+  new specs: policies (4), sla (3), send-window (1), daily-summaries (2); a11y includes the daily summary sheet
+```
+**Not tested:** business-owner UAT (all rows PENDING in `uat-control-matrix.md`); real external sending (not authorised); the send window
+with enforcement on against a live mailbox; SLA notification volume on real traffic.
+
 ## Stage 1 verification (2.1 to 2.4): 04-Dec-2026, branch `feat/stage1-governance`
 Dev database `manufacturing_agents`. `.env` says `APP_ENV=development`; the server is local 127.0.0.1, not production. Only migrations and read-only checks were run against it: no workers, no seeds, no sends.
 ```

@@ -41,7 +41,7 @@ TABLE_SCHEMAS: dict[str, str] = {
     "po_lines": "procurement", "po_confirmations": "procurement", "delay_records": "procurement",
     "supplier_performance": "procurement", "supplier_followups": "procurement",
     # governance: approvals, immutable approved-artifact snapshots, versioned policies
-    "approvals": "governance", "artifact_snapshots": "governance", "policies": "governance",
+    "approvals": "governance", "artifact_snapshots": "governance", "policies": "governance", "policy_versions": "governance",
     # agent_runtime: tasks, workflows, model/tool/skill traces, controls, job leases
     "tasks": "agent_runtime", "workflows": "agent_runtime", "agent_runs": "agent_runtime", "tool_calls": "agent_runtime",
     "agent_controls": "agent_runtime", "skill_controls": "agent_runtime", "skill_executions": "agent_runtime",

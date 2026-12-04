@@ -179,3 +179,24 @@ These rows take precedence over the "Status corrections" above. TESTED means the
 | P-04 §8 audit readable by Finance (M-09, F-04) | **TESTED** | `audit.read` += finance (backend; frontend mock mirror) | `tests/test_audit_access.py` (12): 4 reader roles 200 on `/audit` and `/audit/verify`; 7 other roles 403; finance has no write path and cannot change policies |
 | P-04 §5.2 requester approval "if matrix allows" | **TESTED** | `approvals.decide`/`can_decide`: requester right only where the matrix row sets `requester_may_approve`; decisions record `roles` and `basis` | `test_followup_authorisation.py::test_requester_right_is_only_where_the_matrix_says_so`, `test_xwf01` (owner still refused on AP-QUO-SEND), `test_supplier_followups.py::test_edited_reminder_needs_a_second_person` |
 | UI-SA-08 follow-up editor | IMPLEMENTED (frontend) | save draft → request approval → open approval → send approved (hash sent back) | frontend lint, typecheck, 42 unit tests, build, verify:dist, Playwright mock 45 passed. No UI test drives the new flow yet (mock fixtures have no follow-ups) |
+
+## Stage 2 results (04-Dec-2026, branch `feat/stage2-operations`)
+These rows take precedence over the earlier tables and the "Status corrections". TESTED means the named tests ran and passed (see `docs/implementation/testing-status.md`, Stage 2). Business-owner UAT is PENDING for every row (`docs/implementation/uat-control-matrix.md`).
+
+| ID | Status now | Implementation | Tests |
+|---|---|---|---|
+| P-04 §5.1 / S-5 policy governance (F-03) | **TESTED** | versioned append-only policies (0015), financial keys only for Finance/Management (A-S5-1), sign-off, `If-Match`, JOB-14 effective time, approval re-derivation (ADR-018) | `tests/test_policy_management.py` (14); frontend `e2e/policies.mock.spec.ts` (4) |
+| P-02 §5 SLA tracking, WF-01 §2.4, P-01 §9, P-05 §6 (M-01) | **TESTED** | `platform/sla.py`, `sla_due_at`/`sla_breached_at` (0016), policy `sla` (elapsed time, A-S2-SLA-1), JOB-05 watcher, SLA badges and banners (ADR-019) | `tests/test_sla.py` (9), `tests/test_postgres.py::test_sla_watcher_notifies_each_breach_once_under_concurrency`; `e2e/sla.mock.spec.ts` (3) |
+| SA-FR-29 / PR-FR-32 dashboard feeds, P-05 D-SAL / D-PRC (M-10) | **TESTED** | `GET /sales/summary`, `GET /procurement/summary` (SQL, row scope, `Decimal`, `as_of`, unavailable ≠ 0) (ADR-021) | `tests/test_dashboard_summary.py` (4; 330 sales rows, 160 shortages) |
+| SA-FR-27 / PR-FR-30 Daily Activity Summary, P-02 §10 (M-05) | **TESTED** | `platform/daily_summary.py`, six sections, JOB-08 for AG-02 and AG-04, artifact per agent per day, owner notified once; Agent monitor tab | `tests/test_daily_summary.py` (2); `e2e/daily-summaries.mock.spec.ts` (2), a11y |
+| P-01 §11 send window (S-8, F-07) | **TESTED**, enforcement **off by default** (OQ-17) | `execution.execute_send` deferral, resend at opening with re-validation, cancel on reply, approver override (ADR-020) | `tests/test_send_window.py` (7); `e2e/send-window.mock.spec.ts` (1) |
+| SA-FR-13 AP-DISC (UAT-SA-04) | **TESTED** | `service.policy_checks` | `tests/test_uat_controls.py::test_uat_sa_04_price_below_policy_needs_ap_disc_before_any_send` |
+| SA-FR-12 AP-DEL-COMMIT | **TESTED** | `service.policy_checks` | `test_uat_controls::test_ap_del_commit_needed_for_a_date_before_earliest_finish` |
+| SA-BR-04 credit hold | **TESTED** | `service.policy_checks`, `/customers/{id}/credit-override` (Finance) | `test_uat_controls::test_sa_br_04_credit_hold_blocks_send_approval_until_finance_overrides` |
+| SA-BR-10 lost reason (UAT-SA-09) | **TESTED** | `service.set_stage` | `test_uat_controls::test_uat_sa_09_lost_needs_a_reason` |
+| UAT-SA-10 customer PDF without cost | **TESTED** | `agents/render.py` | `test_uat_controls::test_uat_sa_10_customer_pdf_has_no_cost_sheet` |
+| UAT-SA-07 / UAT-SA-08 pending report and figure | **TESTED** (UAT-SA-08 against D-SAL; Master Agent deferred) | `reports.pending_quotes`, `/sales/summary` | `test_uat_controls::test_uat_sa_07_08_pending_report_and_dashboard_list_the_quote` |
+| PR-BR-05 FX with a dated rate | **TESTED** | `procurement.service.landed` | `test_uat_controls::test_pr_br_05_foreign_currency_needs_a_dated_rate` |
+| UAT-PR-06 PO send blocked without approval | **TESTED** | `execution.execute_send` → `approvals.verify_for_execution` | `test_uat_controls::test_uat_pr_06_po_send_blocked_without_approval` |
+| P-04 §11 tests 1 and 7 | **TESTED** | execution service; `mail.outbound_mode`, `recipient_allowed` | `test_uat_controls::test_p04_11_1_…`, `test_p04_11_7_…` |
+| P-04 approval expiry and delegation | **TESTED** | `approvals.expire_if_due` (JOB-05), `_user_can_act` | `test_uat_controls::test_approval_expiry_job_expires_and_nothing_can_be_sent`, `test_delegation_is_honoured_only_while_current` |

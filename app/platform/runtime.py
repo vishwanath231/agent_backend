@@ -18,7 +18,7 @@ from typing import Any
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from app.core.errors import ToolError
+from app.core.errors import SendDeferred, ToolError
 from app.core.logging import current_trace_id, trace_id_var
 from app.core.timeutil import aware, now
 from app.db import SessionLocal
@@ -170,6 +170,18 @@ def run_task(task_id: str, worker_id: str = "inline") -> Task | None:
             env = spec.handler(ctx)
             env.task_id = task.id
             env = Envelope.model_validate(env.model_dump())  # contract re-validation (CK-PL-01)
+        except SendDeferred as exc:
+            # P-01 §11: outside the send window. Not a failure and no attempt used: the same task runs again when
+            # the window opens and re-validates the approval, the content and the need to send at that time.
+            db.rollback()
+            task = db.get(Task, task_id)
+            from app.platform import execution
+
+            execution.record_deferral(db, exc, task=task)
+            task.status, task.not_before, task.lease_owner = "retry_wait", exc.not_before, None
+            task.attempts = max(0, task.attempts - 1)
+            db.commit()
+            return task
         except ToolError as exc:
             db.rollback()
             task = db.get(Task, task_id)
