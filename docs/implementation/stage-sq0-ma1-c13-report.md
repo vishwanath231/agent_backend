@@ -196,10 +196,14 @@ All of Q-1 … Q-15 (design §4A). They are proposed answers, **not approved pol
 
 | Repository | Branch | Commit | Content |
 |---|---|---|---|
-| agent-backend | worktree `../agent-backend-wt`, branch `sq0-ma1` | `dbbe1e5` | SQ-0, MA-1, C13 test, docs |
-| agent-backend | same | (next commit) | this report and the testing status |
+| agent-backend | `feat/langchain-guardrails` | `dbbe1e5` | SQ-0, MA-1, C13 test, docs |
+| agent-backend | same | `f817500` | this report, testing status, RTM |
+| agent-backend | same | `df1d39a` | S-1 verification results (V-1…V-8) |
 | litellm-gateway | its current branch | `7958e2d` | `c2_reconcile.py` by step; `c2_keys.py` Haiku-only options |
-| agent-backend | `feat/langchain-guardrails` | fast-forwarded to `f817500` by the user | merged; the development database migrated to 0017 |
+
+The work was done on branch `sq0-ma1` in a temporary worktree `../agent-backend-wt`. The user fast-forwarded
+`feat/langchain-guardrails` to it. The worktree and the branch were then removed (fully merged, nothing lost), and so
+was the worktree's copy of `.env`.
 
 The local `.env` change is not committed (`.env` is ignored).
 
@@ -226,21 +230,18 @@ The local `.env` change is not committed (`.env` is ignored).
 **Migration.**
 - `0017_agent_run_step_id`: `ADD COLUMN step_id varchar(36) NULL` + index. Additive, no backfill, no data change.
 - Applied to the **test** database (automatically, by the test harness).
-- **Not yet applied to the development database.**
+- Applied to the **development** database by the user (`python -m app.migrate`); current revision `0017_agent_run_step_id` (head).
 - Downgrade drops only that index and column.
 
 **Rollback.**
-- SQ-0: revert `dbbe1e5`'s app changes. Stored guard reasons are plain `conflicts` entries and stay readable.
+- SQ-0: revert the app changes of `dbbe1e5` (`git revert`, not a history rewrite). Stored guard reasons are plain `conflicts` entries and stay readable.
 - MA-1: revert the code. The column can stay (nullable) or be removed with `python -m app.migrate downgrade 0016_sla_tracking`.
 - S-1: restore the four `.env` lines from the backup, then restart.
 
 **Deviations.**
 1. **The merge into `agent-backend` and the development-database migration were not done by me.** (The user then did both, see §1.) The tool permission
    system refused the combined "fast-forward merge + `python -m app.migrate`" command, and I did not work around it.
-   - The work is complete, tested and committed on branch `sq0-ma1`. C13 ran from that worktree against the test
-     database.
-   - To apply: `git merge --ff-only sq0-ma1` in `agent-backend`, then `.venv/Scripts/python -m app.migrate`.
-   - The API refuses to start on a database behind its code, so restart only after both steps (or before both).
+   - C13 ran from the worktree against the test database before the merge.
 2. SQ-0 marks a quote that needs review with the existing status `conflict` and withholds the recommendation with the
    comparison status `ready` + a reason. No new status value was added, so no migration.
 3. The development work was done in a separate git worktree, so that a restart of the running API could never load
