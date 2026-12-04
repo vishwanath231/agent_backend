@@ -2,6 +2,28 @@
 
 Only results that were actually executed are recorded here.
 
+## SQ-0 guard, MA-1 attribution, C13 live delay step: 04-Dec-2026
+Report: `stage-sq0-ma1-c13-report.md`.
+```
+SQ-0 regression tests written first: 19 failed / 7 passed before the fix -> 26/26 after
+full backend: langchain 388 passed / 75 skipped; sdk 388 passed / 75 skipped (clean rerun; 0 failed)
+gateway harness (real LiteLLM, mock upstream, 0 tokens): langchain 48 passed / 2 skipped; sdk 48 / 2
+  incl. MA-1 attribution: tool rounds, retries, fallback, escalation, concurrency, failed request, guardrail block,
+  orphaned call, log line without content
+alembic check (test DB at 0017): clean; skills check 18/0; ruff clean
+frontend (unchanged): lint + typecheck clean; vitest 100/100; playwright mock 112 passed / 15 skipped / 1 flaky
+  (a11y UI-PR-09 comparison page; 6/6 on rerun)
+C13 rehearsal on the harness: 4 gateway calls, pass. C13 LIVE: pass; 4 Haiku calls (classify x2, ETA x2);
+  8,238 in + 290 out tokens; USD 0.000969 (gateway = app ledger); reconciled by call id and by step (0 orphans,
+  0 mismatches); key revoked -> 401
+```
+Integrated validation gap of 04-Dec (Chapter 13 delay step) is now **closed**.
+Run incidents (not defects):
+- 7 errors in one targeted run (migration file added during the run);
+- 2 failures and 6 errors in the first SDK full run (deadlock with a concurrent `alembic check` on the test database).
+
+Both were cleared by clean reruns.
+
 ## Stage closure (LangChain + LiteLLM): 04-Dec-2026, documentation only, 0 tokens
 Closure report: `langchain-litellm-closure-report.md`.
 - Accepted: QuoteExtractionLLM + to_canonical(), SKL-PR-02 2.0.0, native structured output, SDK rollback, mandatory schema-complexity tests.

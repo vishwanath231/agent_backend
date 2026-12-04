@@ -71,7 +71,7 @@ Test files: `xwf` = `tests/test_xwf01_scenario.py`, `fail` = `tests/test_failure
 | PR-FR-21 | PO issue and communication | `PRC.SEND_PO` | xwf | TESTED | |
 | PR-FR-22 | Supplier confirmation and delivery tracking | `PRC.TRACK_CONFIRM`, `/confirmation`, GRN (simulated) | xwf | TESTED | |
 | PR-FR-23 | Supplier reminders and follow-up | `PRC.REMIND_SUPPLIER`, JOB-03 | — | IMPLEMENTED | |
-| PR-FR-24 | Supplier delay management (WF-04) | `start_delay`, `PRC.DELAY_MANAGE` | xwf (delay, duplicate) | TESTED | Live: model parts verified (C2-R1 R1-05/R1-08); **integrated live run inside Chapter 13 is an open validation gap** (`chapter13-delay-revalidation-plan.md`) |
+| PR-FR-24 | Supplier delay management (WF-04) | `start_delay`, `PRC.DELAY_MANAGE` | xwf (delay, duplicate) | TESTED | Live: **verified end to end inside Chapter 13 (C13, 04-Dec-2026, 4 Haiku calls, USD 0.000969)** |
 | PR-FR-25 | Procurement risk identification | risk flags in lookup and comparison | xwf | TESTED | |
 | PR-FR-26 | ERP record updates | TL-PR-14 refuses; fixture `SIM-ERP-*` reference | xwf | BLOCKED | Live ERP needs DP-02 / OQ-03 / OQ-08 |
 | PR-FR-27 | Procurement reports | `procurement/reports.py` | — | IMPLEMENTED | |
