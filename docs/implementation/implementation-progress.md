@@ -24,9 +24,11 @@ The application runs end to end: backend API with workers and scheduler, AG-02 a
 | LLM: mock mode (`LLM_MODE=mock`, deterministic fixture extractors) | TESTED | default; all unit tests |
 | LLM gateway: LiteLLM v1.112.1 (ADR-016) — config, keys, DB init (schema `litellm` in `manufacturing_agents`), native launcher, provisioner; no Redis | TESTED against the pinned image (harness) with a mock upstream; native start verified on a test DB schema; Foundry probe live | `tests/gateway` 17 passed; agent flows not yet run live |
 | LLM client (`llm_client.py`): per-agent keys, admission control, bounded retries, retry-after, error taxonomy, streaming, tools | TESTED (unit, 57 + gateway, 17) | |
-| Model routing (`model_routing.py`, skill front matter): aliases, fallback (stronger only), escalation (off) | TESTED | Extraction moved Opus → Sonnet: PROPOSED until a live eval |
+| Model routing (`model_routing.py`, skill front matter): aliases, fallback (stronger only), escalation (off) | TESTED | Extraction on Sonnet 5.5; Opus 5.5 removed (user decision 04-Dec-2026): only Haiku 5.5 and Sonnet 5.5 are used. Live eval pending (C2) |
 | LLM observability: `agent_runs` attribution (0010), `/api/v1/llm/gateway`, `/api/v1/llm/stats`, `/metrics` | TESTED | Console screen for these: not yet built (frontend repository) |
 | LLM load test (10/25/50/100 concurrent tasks) | EXECUTED against the mock upstream | `docs/infrastructure/llm-load-testing.md`; live run pending |
+| Gateway guardrails (ADR-024): block-credentials, mask-payment-data, prompt-injection-screen, tool-allowlist; block → human review | TESTED (harness, mock upstream) | `tests/gateway/test_guardrails_gateway.py` 16, `tests/test_guardrails.py` 13; blocking checked on the local gateway at cost 0; masking not yet seen live |
+| LangChain model-step runtime (ADR-023), `LLM_RUNTIME=langchain` default, `sdk` kept for rollback | TESTED on both runtimes (mock upstream) | `tests/test_lc_runtime.py` 17; parity of requests, results, limits and skill evals; live run = C2, needs approval |
 | Direct Claude providers (`anthropic`, `foundry`) | REMOVED | replaced by the gateway; start-up refuses them with a pointer |
 | Documents (PDF text, Excel cells) | TESTED | |
 | AG-02 capabilities | TESTED | See RTM for per-requirement status |

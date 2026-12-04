@@ -2,6 +2,155 @@
 
 Only results that were actually executed are recorded here.
 
+## SQ-0 guard, MA-1 attribution, C13 live delay step: 04-Dec-2026
+Report: `stage-sq0-ma1-c13-report.md`.
+```
+SQ-0 regression tests written first: 19 failed / 7 passed before the fix -> 26/26 after
+full backend: langchain 388 passed / 75 skipped; sdk 388 passed / 75 skipped (clean rerun; 0 failed)
+gateway harness (real LiteLLM, mock upstream, 0 tokens): langchain 48 passed / 2 skipped; sdk 48 / 2
+  incl. MA-1 attribution: tool rounds, retries, fallback, escalation, concurrency, failed request, guardrail block,
+  orphaned call, log line without content
+alembic check (test DB at 0017): clean; skills check 18/0; ruff clean
+frontend (unchanged): lint + typecheck clean; vitest 100/100; playwright mock 112 passed / 15 skipped / 1 flaky
+  (a11y UI-PR-09 comparison page; 6/6 on rerun)
+C13 rehearsal on the harness: 4 gateway calls, pass. C13 LIVE: pass; 4 Haiku calls (classify x2, ETA x2);
+  8,238 in + 290 out tokens; USD 0.000969 (gateway = app ledger); reconciled by call id and by step (0 orphans,
+  0 mismatches); key revoked -> 401
+```
+Integrated validation gap of 04-Dec (Chapter 13 delay step) is now **closed**.
+Run incidents (not defects):
+- 7 errors in one targeted run (migration file added during the run);
+- 2 failures and 6 errors in the first SDK full run (deadlock with a concurrent `alembic check` on the test database).
+
+Both were cleared by clean reruns.
+
+## Stage closure (LangChain + LiteLLM): 04-Dec-2026, documentation only, 0 tokens
+Closure report: `langchain-litellm-closure-report.md`.
+- Accepted: QuoteExtractionLLM + to_canonical(), SKL-PR-02 2.0.0, native structured output, SDK rollback, mandatory schema-complexity tests.
+- Last full suite: LangChain 362 passed / 16 skipped (14 min 53 s); SDK 362 passed / 24 skipped (12 min 54 s).
+- Multi-line instruction coverage:
+  - offline: `test_quote_schema::test_multiline_pdf_and_excel_fixtures_parse_with_locators`;
+  - live: C2-R1 R1-02 (PDF), R1-03 (Excel).
+- **Integrated validation gap (open):** the Chapter 13 WF-04 delay step has not run live *inside* the scenario (R1-07 was stopped by the key's 10 rpm limit).
+  - Its model calls passed separately: R1-05, R1-08.
+  - Its deterministic steps pass offline.
+  - Plan: `chapter13-delay-revalidation-plan.md` (needs spend approval).
+- Found by reading the code (no test yet; to be added with Phase 0 of `../architecture/supplier-quotation-enhancement-design.md`):
+  - a multi-line quote whose order-level freight is not attributed is still `accepted_for_comparison` and ranked (D-1);
+  - a discount is ignored (D-2);
+  - the quote UoM is not checked against the RFQ (D-3).
+
+## C2-D1 fixed (SKL-PR-02 2.0.0) + C2-R1 live revalidation: 04-Dec-2026
+**Live spend USD 0.125274** (stop 0.15, ceiling 0.25); the gateway and the app agree; keys revoked (401). Report: `c2r1-revalidation-report.md`.
+```
+root cause: QuoteExtraction = 45 optional / 28 nullable parameters (Claude structured-output limits 24 / 16) -> model-facing
+  QuoteExtractionLLM (0 / 0, all required, "" = not stated) + deterministic to_canonical(); canonical QuoteExtraction unchanged
+offline: test_quote_schema 10 passed; targeted 132/132 (sdk/langchain); harness 39+2s/39+2s; full backend 362/362 passed
+live: Chapter 13 sales + procurement exact through PO-2026-0412 + ETA (scores 93.81/63.73/80.00; landed 294/285/304);
+  multi-line PDF + Excel exact; SDK/LangChain parity; live read-only tool call (items_search -> ALU-HSG-120);
+  ETA delay mail, reply intent; guardrails at cost 0; rate limit handled
+```
+
+## C2 live validation (approved): 04-Dec-2026, Foundry via the local gateway, synthetic data, test DB, mail simulator
+**Actual expenditure USD 0.0607674** (gateway spend log; the app ledger agrees per call). Stop at 1.00 and ceiling 2.00 never approached. Temporary keys revoked (now 401). Full report: `c2-live-validation-report.md`.
+```
+aliases: fast → claude-haiku-5-5 (17 billed calls), standard → claude-sonnet-5-5 (5), reasoning → claude-sonnet-5-5 (2)
+C2-00/05a/06a (0 spend): guardrail blocks 400 + cost 0; app guardrail_blocked; removed Opus + dev key on reasoning → 403   PASS
+C2-01 resolution 3/3 · C2-02 native structured output 3/3 · C2-05b masking effect · C2-06b cut-off · C2-08 rate limit · C2-09 parity   PASS
+C2-03 enquiry extraction (Sonnet) PASS · supplier-quote extraction FAIL: Foundry 400 "Schema is too complex." (QuoteExtraction), 0 spend
+C2-04 strict tools accepted; Sonnet did not call a tool (execution not exercised live)
+C2-10 Chapter 13 live: every sales-side assertion PASS (exact numbers); quote extraction blocked by the schema defect
+      (3 tasks failed once, LLM_INVALID_REQUEST, operator notified, no retries); all sends simulator
+C2-07 reconciliation: 24/24 billed calls equal tokens and cost; no prompt or response stored in the gateway spend log
+```
+**Defect for decision:** the QuoteExtraction schema is too complex for native structured output (both runtimes). Fix = a skill contract change (approval needed).
+
+## Models: Haiku 5.5 + Sonnet 5.5 only, Opus 5.5 removed (user decision): 04-Dec-2026
+`fast-model` → `claude-haiku-5-5`; `standard-model` and `reasoning-model` → `claude-sonnet-5-5`. Opus is removed from the gateway `.env`, `.env.example`, harness, mock upstream, the app's price table and the frontend mock data. Unknown models are now priced at the Sonnet rate (the most expensive model in use). **0 tokens.**
+```
+local gateway /model/info: fast-model → claude-haiku-5-5, standard-model → claude-sonnet-5-5, reasoning-model → claude-sonnet-5-5; 4 guardrails
+test_llm_gateway + test_lc_runtime + test_guardrails: sdk 96 passed · langchain 96 passed
+tests/gateway (harness, reasoning-model → sonnet): sdk 39 passed, 2 skipped · langchain 39 passed, 2 skipped
+agent-frontend vitest 100 passed · ruff clean
+```
+**Not verified:** that the Foundry deployment `claude-sonnet-5-5` exists. It is a C2 pre-flight item: on 03-Dec-2026 the resource had only Haiku and Opus deployments.
+
+## Regression closure + stabilisation checks: 04-Dec-2026 (backend `feat/langchain-guardrails`, frontend `test/e2e-stability` 34a2b31)
+No runtime code changed (user: stop expanding the framework). Mock upstream only, **0 tokens**.
+```
+B3 step limit vs 5-call limit: worst case (3 parallel tool calls + 1 transient retry per model call, 8 rounds scripted)
+   → stops after exactly 5 model calls (10 HTTP requests incl. retries) with SCHEMA_INVALID from the call limit,
+   never GraphRecursionError: the step limit (50) can only stop a run earlier, never allow a 6th call
+B4 bind_tools override: with tools → the app's definitions bound unchanged (strict true, additionalProperties false,
+   tool_choice auto) and only the agent's + skill's tools offered; without tools → no tools/tool_choice/strict bound
+A  Playwright fixes: auth "next parameter" checks the configured origin (baseURL) + /sales path, not localhost:5174;
+   mock server port follows E2E_MOCK_URL; a11y waits for finite animations (160 ms page fade-in) before axe
+   → the two fixed tests 10/10 passed (repeat-each 5)
+full regression (sequential, no other load):
+   backend full suite (excl. tests/gateway)      langchain 352 passed · sdk 352 passed
+   tests/gateway (harness, real LiteLLM image)  sdk 39 passed, 2 skipped · langchain 39 passed, 2 skipped (live smoke)
+   agent-frontend vitest                         100 passed
+   agent-frontend Playwright mock (Edge, :5175, self-started server)  113 passed, 0 failed, 15 skipped (screenshots, opt-in)
+   ruff → All checks passed; frontend eslint + tsc → clean
+```
+The existing Vite server on :5174 (not started by this work) was left running.
+
+## Phase 1: LangChain implementation hardened (ADR-023 amendment): 04-Dec-2026, branch `feat/langchain-guardrails`
+Explicit `ProviderStrategy`, `ModelRefusalMiddleware`, `ModelCallLimitMiddleware`; gateway headers via a public httpx response hook (private `ChatAnthropic._create` override removed). No dependency added (`pip check` clean). Mock upstream / in-process mock transport only, **0 tokens**.
+```
+tests/test_llm_gateway.py + test_lc_runtime.py + test_guardrails.py   sdk 111 passed · langchain 111 passed
+  new: all 6 model-output schemas → output_config == anthropic.transform_schema(schema), and ProviderStrategy result ==
+       app's JSON-mode validation; no `tools`/`tool_choice` key without tools (both runtimes); refused tools on the last
+       round win over the round limit (both runtimes); no private LangChain base method overridden
+tests/gateway (harness: real LiteLLM 1.112.1 image, guardrails on)     sdk 39 passed, 2 skipped · langchain 39 passed, 2 skipped
+  new test_lc_runtime_gateway.py: fast-, standard-, reasoning-model → identical upstream requests on both runtimes;
+       refusal → LLM_REFUSED, max_tokens → SCHEMA_INVALID "cut off", invalid JSON → SCHEMA_INVALID, each costed with call id
+full backend suite (excl. tests/gateway)                              sdk 350 passed · langchain 350 passed
+skill_eval on the harness (40 cases)                                  0 case differences between runtimes (3 injection cases = guardrail)
+ruff → All checks passed · skills check → 18 skills, 0 errors · pip check → No broken requirements
+latency per model step (60 calls, high-limit temporary harness key, two runs):
+  offline sdk 13.1 / 16.9 ms · langchain 23.3 / 21.8 ms; harness gateway sdk 48.5 / 50.3 ms · langchain 64.3 / 58.4 ms
+  (Phase 1 adds about 7 ms per step over the earlier LangChain runtime: 2 more graph steps + LangChain's parse)
+agent-frontend (no file changed): vitest 100 passed; Playwright mock project (Edge, own mock server :5175) 111 passed, 2 failed, 15 skipped (screenshots, opt-in):
+  a11y UI-SA-03 passed on re-run (flake); auth "next parameter" asserts localhost:5174 (suite must run on :5175, see entry below)
+```
+**Found while testing:**
+- With `ProviderStrategy`, create_agent passes `model_settings` (not `request.tool_choice`) to `bind_tools`, so `tool_choice: auto` was missing. The parity test caught it; it is now set through `model_settings`.
+- Each `before_model` hook is its own graph step, so the old recursion limit of 25 ran out before the 5-call limit. It is now 50; the call limit remains the bound.
+- A first benchmark run was skewed by the harness sales key's limit of 100 requests per minute (the app's retry waits). It was re-measured with a temporary high-limit test key.
+
+**Not run:** live model calls (not approved). Alias compatibility was checked through the real LiteLLM image with the mock upstream, not against Foundry.
+
+## Gateway guardrails (ADR-024) + LangChain model-step runtime (ADR-023): 04-Dec-2026, branch `feat/langchain-guardrails`
+Mock upstream / in-process mock transport only. **0 tokens**: the real gateway's five keys show spend USD 0.00; the only requests sent to it were guardrail blocks (400, `x-litellm-response-cost: 0`) and admin listings.
+```
+dependencies: langchain 1.5.2, langchain-anthropic 1.8.0 (+ langchain-core 1.9.0, langgraph 1.2.25, langgraph-checkpoint 4.3.2,
+  langgraph-prebuilt 1.1.3, langgraph-sdk 0.4.14, langsmith 0.16.7 and their dependencies); no existing package changed version;
+  anthropic stays 2.16.0; pip check → No broken requirements found
+local gateway (127.0.0.1:4000, Foundry upstream) after restart: /guardrails/list → the 4 guardrails;
+  fake key → 400 block-credentials, injection → 400 prompt-injection-screen, unknown tool → 400 tool-allowlist (cost 0 each)
+tests/test_llm_gateway.py (58)            LLM_RUNTIME=sdk 58 passed · LLM_RUNTIME=langchain 58 passed
+tests/test_lc_runtime.py (17)             17 passed (runtime selection, mock mode builds no LangChain, request parity field by field,
+                                          parallel tool calls, 3 denials in one turn, 4-round limit on both runtimes, tracing refusals,
+                                          LLM_RUNTIME validation, streaming threshold, two agents concurrently)
+tests/test_guardrails.py (13)             13 passed (block final + name only, unrelated 400, task blocked → human review + notification,
+                                          stats per guardrail, config in step with app: names, tool allowlist, injection patterns, masking scope)
+tests/gateway (harness, real LiteLLM 1.112.1 image, guardrails on): LLM_RUNTIME=sdk 33 passed, 2 skipped · langchain 33 passed, 2 skipped
+                                          (17 integration incl. AG-02, AG-04, Chapter 13 XWF-01 + 16 guardrail; skipped = live smoke)
+false-positive check (A3): 189 project texts through the harness guardrails → 0 masked spans; 7 blocks, all deliberate test strings
+skill_eval, gateway mode on the harness (mock answers): per-case results identical on sdk and langchain (0 differences);
+  the 3 injection cases end as "guardrail" (safe outcome) on both. Accuracy figures are not meaningful (mock JSON).
+latency per model step (40 calls, after warm-up): offline sdk 10.1 ms / langchain 14.5 ms (p95 12.0 / 16.2);
+  harness gateway + guardrails sdk 51.5 ms / langchain 59.3 ms (p95 82.4 / 73.2)
+full backend suite (excl. tests/gateway): LLM_RUNTIME=langchain 344 passed · LLM_RUNTIME=sdk 344 passed
+agent-frontend: vitest 100 passed (11 files); Playwright mock project (Edge, own mock server on :5175) 111 passed, 2 failed, 15 skipped
+  (screenshots, opt-in). Failures not related to this change (no frontend file changed): /procurement/executions passed on re-run
+  (load flake); auth "next parameter" asserts the URL localhost:5174 and the suite had to run on :5175 because :5174 is held by an
+  existing non-mock Vite server that was left running. Playwright "live" project not run (needs a running backend; opt-in).
+```
+**Found and fixed while testing:** with the guardrails on, LiteLLM 1.112.1 dropped `strict: true` from tool definitions (existing harness test `test_tool_calling_through_the_gateway` failed on both runtimes). Fixed in the gateway (`guardrails/keep_tools.py`) and covered by `test_tool_definitions_reach_the_provider_unchanged`.
+**Not run:** any live model call (C2). Masking has therefore not been seen against Foundry.
+
 ## Operations & Cost restored + Admin module visibility (ADR-022): 04-Dec-2026, branch `feat/stage3-ui-consolidation`
 Test DB `manufacturing_agents_test`, `LLM_MODE=mock`, `MAIL_MODE=simulator`, `ALLOW_EXTERNAL_SEND=false`. No real email was sent and no tokens were spent.
 ```

@@ -11,7 +11,7 @@ The app never names a Claude model. It names an alias, and the gateway maps the 
 |---|---|---|---|
 | `fast-model` | `CLAUDE_FAST_MODEL` | `claude-haiku-5-5` | mail classification, reply intent, simple field extraction (ETA) |
 | `standard-model` | `CLAUDE_STANDARD_MODEL` | `claude-sonnet-5-5` | customer RFQ/enquiry extraction, supplier quotation extraction, drafting |
-| `reasoning-model` | `CLAUDE_REASONING_MODEL` | `claude-opus-5-5` | complex or ambiguous cases, **by escalation only** |
+| `reasoning-model` | `CLAUDE_REASONING_MODEL` | `claude-sonnet-5-5` | complex or ambiguous cases, **by escalation only**. Only Haiku 5.5 and Sonnet 5.5 are used (user decision 04-Dec-2026, Opus 5.5 removed), so escalation currently goes to the same model as `standard-model`. |
 
 To change a model, change the env var and restart LiteLLM. No app change or redeploy is needed.
 

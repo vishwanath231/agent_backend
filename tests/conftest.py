@@ -42,6 +42,10 @@ os.environ.update({
     # gateway credentials from a developer .env never reach the unit tests (gateway tests set their own)
     "LITELLM_SALES_API_KEY": "", "LITELLM_PROCUREMENT_API_KEY": "", "LITELLM_EVAL_API_KEY": "", "LITELLM_DEV_API_KEY": "",
     "LITELLM_MASTER_KEY": "",
+    # no LangSmith tracing or telemetry from a developer environment (LLM_RUNTIME itself is left to the caller,
+    # so the suite can run on both runtimes: LLM_RUNTIME=sdk|langchain)
+    "LANGSMITH_API_KEY": "", "LANGCHAIN_API_KEY": "", "LANGSMITH_ENDPOINT": "", "LANGCHAIN_ENDPOINT": "",
+    "LANGSMITH_TRACING": "false", "LANGCHAIN_TRACING_V2": "false",
     # a developer's Outlook connection never reaches the unit tests (test_outlook.py sets its own fake one)
     "OUTLOOK_ENABLED": "false", "OUTLOOK_CLIENT_ID": "", "OUTLOOK_CLIENT_SECRET": "", "OUTLOOK_EMAIL": "", "MAIL_ALLOWED_RECIPIENTS": "",
 })

@@ -13,7 +13,7 @@ This repository is the **backend service** only. The React console is a separate
   - `app/platform/`: the shared foundation:
     - task queue + workers (`runtime.py`), workflow engine, events outbox, scheduler;
     - approvals, policies, and the execution service (the sole external writer);
-    - mail, the LLM client (`llm.py`, `llm_client.py`, `model_routing.py`), audit hash chain.
+    - mail, the LLM client (`llm.py`, `llm_client.py`, `lc_runtime.py`, `model_routing.py`), audit hash chain.
   - Agents: `app/agents/sales/` (AG-02), `app/agents/procurement/` (AG-04), `app/agents/stubs/peers.py` (simulated AG-03/AG-05/AG-08).
   - `app/api/`: the REST API (`/api/v1`); RBAC lives in `app/core/security.py`.
 - `migrations/`: Alembic (PostgreSQL only).
@@ -61,10 +61,15 @@ On Windows Git Bash use `python -X utf8`.
    keys: never `ANTHROPIC_API_KEY` or the LiteLLM master key, never a direct Anthropic client, never a silent fallback
    to one. Route by alias in skill front matter, not by model id. Tests use `LLM_MODE=mock`; never spend tokens in
    tests without the user's approval. Keep SDK and gateway retries at 0 (the app client is the one retrying layer).
+   The model step runs on LangChain (`lc_runtime.py`, `LLM_RUNTIME=langchain`, ADR-023) with `LLM_RUNTIME=sdk` kept as
+   the rollback: change both together and run `test_llm_gateway.py` + `tests/gateway` on both runtimes. Never enable
+   LangSmith tracing, LangChain retries/fallbacks, or LangGraph persistence. Gateway guardrails (ADR-024) are final:
+   a `guardrail_blocked` call is never retried or sent to another model.
 
 ## Conventions
 - Money: `Decimal` via `core/money.py` (2 dp amounts, 4 dp unit prices), INR with Indian grouping in UI. Time: stored UTC, business dates IST, Mon–Sat business days.
 - IDs: `PREFIX-YYYY-NNNN` from `platform/ids.py` (seed floors match the Chapter 13 scenario).
+- Supplier quotations pass the SQ-0 fail-safe guard (`agents/procurement/quote_guard.py`) at extraction, every comparison build, review, selection, the AP-SUP-SELECT/AP-PO-ISSUE approve decisions (`approvals.before_approve`) and PO draft. A quote with unresolved guard reasons is never scored, ranked or recommended. Never add a path around it; a reason is cleared only by an explicit, reasoned, audited resolution.
 - Capability results use the P-02 envelope (`platform/envelope.py`); `completed` with gaps becomes `completed_with_gaps`.
 - Every state change writes `audit.record(...)`; optimistic concurrency via `row_version` + `If-Match`.
 - Database: PostgreSQL only (ADR-013, ADR-014; no SQLite). One DB `manufacturing_agents`, nine schemas; every table is listed in `app.db.TABLE_SCHEMAS` and FKs are schema-qualified (`"sales.quotations.id"`). Money/qty `Decimal`→`numeric`, payloads `dict`/`list`→`jsonb`, `timestamptz`. Docs: `docs/database/`.

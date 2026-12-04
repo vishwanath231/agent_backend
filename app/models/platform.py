@@ -195,6 +195,9 @@ class AgentRun(Base):
     routed_from: Mapped[str | None] = mapped_column(String(40))  # alias that failed / was escalated from
     retries: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     error_category: Mapped[str | None] = mapped_column(String(40))
+    # MA-1: the model step's id, sent as the gateway tag `step:<id>` on every call of the step (tool rounds, retries),
+    # so each billed gateway call joins this row exactly. NULL for rows written before MA-1.
+    step_id: Mapped[str | None] = mapped_column(String(36), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
     __table_args__ = (

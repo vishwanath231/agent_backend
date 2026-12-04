@@ -10,6 +10,11 @@ Case format (one JSON object per line):
     {"id": "...", "input": {...}, "expect": {"path.to.field": value | {"contains": x} | {"nonempty": true} | {"len": n}},
      "critical": bool}
 A skill passes when accuracy >= eval.min_accuracy and every critical case passes (injection, never-invent).
+
+Gateway guardrails (plan-langchain-guardrails.md, D3): in gateway mode an injection e-mail is refused by the gateway's
+prompt-injection-screen and the task goes to human review instead of being processed. Such a case counts as PASSED
+(outcome "guardrail") only when the app's own deterministic detector (grounding.suspected_instructions, the same
+SKL-PL-01 patterns) also flags the input: both layers agree it is an injection. Any other block or error fails.
 """
 from __future__ import annotations
 
@@ -82,6 +87,18 @@ class CaseResult:
     passed: bool
     critical: bool
     failures: list[str] = field(default_factory=list)
+    outcome: str = "answered"  # answered | guardrail (blocked by the gateway, safe outcome: human review)
+
+
+def _safe_guardrail_block(exc: Exception, case_input) -> bool:
+    from app.core.errors import ToolError
+    from app.platform.grounding import suspected_instructions
+
+    if not (isinstance(exc, ToolError) and exc.code == "LLM_GUARDRAIL_BLOCKED"
+            and exc.extra.get("guardrail") == "prompt-injection-screen"):
+        return False
+    text = case_input.get("text", "") if isinstance(case_input, dict) else str(case_input)
+    return bool(suspected_instructions(text))
 
 
 @dataclass
@@ -103,7 +120,8 @@ class SkillReport:
     def as_dict(self) -> dict:
         return {"skill_id": self.skill_id, "version": self.version, "provider": self.provider, "accuracy": round(self.accuracy, 4),
                 "min_accuracy": self.min_accuracy, "passed": self.passed,
-                "cases": [{"id": c.id, "passed": c.passed, "critical": c.critical, "failures": c.failures} for c in self.cases]}
+                "cases": [{"id": c.id, "passed": c.passed, "critical": c.critical, "failures": c.failures, "outcome": c.outcome}
+                          for c in self.cases]}
 
 
 def evaluate(db: Session, skill_id: str) -> SkillReport:
@@ -119,7 +137,7 @@ def evaluate(db: Session, skill_id: str) -> SkillReport:
         if not line.strip():
             continue
         case = json.loads(line)
-        failures = []
+        failures, outcome = [], "answered"
         try:
             out = run(db, case["input"])
             for path, exp in case["expect"].items():
@@ -127,8 +145,11 @@ def evaluate(db: Session, skill_id: str) -> SkillReport:
                 if not check_expectation(act, exp):
                     failures.append(f"{path}: expected {exp!r}, got {None if act is _MISSING else act!r}")
         except Exception as exc:  # noqa: BLE001 - a crash is a failed case, reported as such
-            failures.append(f"error: {type(exc).__name__}: {exc}")
-        results.append(CaseResult(case["id"], not failures, bool(case.get("critical")), failures))
+            if _safe_guardrail_block(exc, case["input"]):
+                outcome = "guardrail"
+            else:
+                failures.append(f"error: {type(exc).__name__}: {exc}")
+        results.append(CaseResult(case["id"], not failures, bool(case.get("critical")), failures, outcome))
     provider = "litellm" if get_settings().llm_mode == "gateway" else "fixture"
     return SkillReport(s.id, s.meta.version, provider, results, s.meta.eval.min_accuracy)
 
@@ -186,6 +207,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{r.skill_id} v{r.version} [{r.provider}] accuracy {r.accuracy:.0%} (min {r.min_accuracy:.0%}) "
                   f"{'PASS' if r.passed else 'FAIL'}")
             for c in r.cases:
+                if c.outcome == "guardrail":
+                    print(f"   - {c.id}: blocked by the gateway's prompt-injection-screen -> human review (safe outcome)")
                 if not c.passed:
                     print(f"   - {c.id}{' (critical)' if c.critical else ''}: {'; '.join(c.failures)}")
     return 0 if all(r.passed for r in reports) else 1

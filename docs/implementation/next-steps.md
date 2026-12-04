@@ -2,6 +2,21 @@
 
 In order:
 
+00. **LangChain + LiteLLM stage closed (04-Dec-2026, `langchain-litellm-closure-report.md`).** No framework changes without a defect or business requirement. Awaiting approval:
+   - S-1 running-API safety change (`environment-safety-plan.md`);
+   - C13 delay revalidation (≈ USD 0.003);
+   - SQ-0 Phase 0 supplier-quote fail-safe guard, then business answers Q-1…Q-15 (`supplier-quotation-enhancement-design.md`);
+   - MA-1 call attribution.
+
+   AG-00 stays blocked on its BRD.
+
+0. **C2: live check of the LangChain runtime and guardrails on Foundry, after the user approves the spend.** Plan, budget (max USD 2.00) and stopping conditions: `c2-live-validation-plan.md` (ADR-023, ADR-024).
+0c. **C2-D1 resolved, C2-R1 passed (USD 0.125):** AG-02 and AG-04 extraction ready for a supervised pilot. Open: discounts / multi-item contract (R-1); confirm the running API's live Outlook and send settings.
+0b. **C2 done (USD 0.061):** fix the supplier-quote schema (C2-D1, needs approval), then re-run C2-03, C2-04 and C2-10 (≈ USD 0.05) before AG-04 goes live. AG-00 documents ready for approval: authorization design, BRD reconciliation (blocked on the BRD), P-10 amendment, implementation plan.
+0a. **AG-00 Master Agent: design under review** (`docs/architecture/ag00-master-agent-design.md`). Decisions D-1…D-6 are needed, and the AG-00 BRD must be obtained, before any code.
+   - One small call per alias through `LLM_RUNTIME=langchain`, plus one masked request, to confirm the guardrails on the live path.
+   - Use `tests/gateway/test_live_smoke.py`, with `LITELLM_LIVE_SMOKE=I_APPROVE_SPEND` and the dev key.
+   - Then a single Chapter 13 enquiry through the mail simulator with `LLM_MODE=gateway`.
 1. **Build and run the container** (B-05). `.env` now needs `SECRET_KEY`, `POSTGRES_ADMIN_PASSWORD`, `DB_MIGRATOR_PASSWORD`, `DB_APP_PASSWORD`, `DB_READONLY_PASSWORD` (a generated local `.env` exists). `docker compose up --build` runs db → one-shot `migrate` → app. Check that the app refuses to start if `migrate` fails, then `/readyz`, sign in, and run the mail-simulator path. The db service and the migrations were verified from the host; the image build was not run.
 2. **Decide OQ-18/OQ-19, then bring up the gateway and evaluate Claude** (B-01, B-02, ADR-016). Create role `litellm_gateway` and schema `litellm` in `manufacturing_agents` (`../litellm-gateway/scripts/init-litellm-db.sh`, superuser, once), set the upstream key, the model ids and the limits from the provider's quotas (in `../litellm-gateway/.env`) (`docs/infrastructure/litellm-setup.md`), `./run-local.sh` then `./provision-keys.sh` in `../litellm-gateway`, run `verify_models.py` and the approved live smoke test, then set `LLM_MODE=gateway`; first run a single enquiry through the mail simulator to confirm the connection, and keep `LLM_DAILY_BUDGET_INR` low. Run 20–50 anonymised enquiries and supplier quotes (email, PDF, Excel). Measure field accuracy and grounding drops, and red-team injection. The fixture provider stays the default for tests.
 3. **Close the remaining test gaps** (B-06): AP-DEL-COMMIT, AP-DISC, credit hold, follow-up send, FX, lost stage, approval expiry and delegation are now tested (Stage 2, `uat-control-matrix.md`). Still open: scanned PDF, unapproved-supplier selection at B3, per-job tests for JOB-01/02/04/06/07/09–13, UAT-SA-03 history and the UAT-PR-03 tax line.

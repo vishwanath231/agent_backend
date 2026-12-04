@@ -34,7 +34,7 @@ The gateway reaches Claude in one of two ways, selected by `LLM_UPSTREAM` in `.e
 | `foundry` | `ANTHROPIC_FOUNDRY_API_KEY` plus `ANTHROPIC_FOUNDRY_RESOURCE` (the resource name), or `ANTHROPIC_FOUNDRY_BASE_URL` | `azure_ai` | `https://<resource>.services.ai.azure.com/anthropic/v1/messages` (`x-api-key`) |
 
 With `foundry`:
-- The `CLAUDE_*_MODEL` values are your Foundry **deployment names**. You need one deployment per alias (Haiku, Sonnet and Opus), or point two aliases at the same deployment deliberately.
+- The `CLAUDE_*_MODEL` values are your Foundry **deployment names**. This project uses two deployments: `claude-haiku-5-5` (`fast-model`) and `claude-sonnet-5-5` (`standard-model` **and** `reasoning-model`). Opus 5.5 is not used (user decision 04-Dec-2026).
 - Rate limits are the **Foundry deployments' quotas**, not the Anthropic Console's. Set `LLM_PROVIDER_*` from the Foundry portal ([llm-rate-limits.md](llm-rate-limits.md)).
 - Use the resource's "Keys and Endpoint" key. The other endpoints the portal lists are not used: the *project* endpoint (`…/api/projects/<project>`) and the *Azure OpenAI* endpoint (`….openai.azure.com/openai/v1`) do not serve Claude through the Anthropic Messages API.
 - **Model check without the gateway running:**
@@ -114,3 +114,52 @@ Re-check after any upgrade:
 - `litellm_metadata.tags` → `request_tags`;
 - the 429 `retry-after` behaviour;
 - the `/metrics/` path.
+
+## 8. Guardrails (ADR-024)
+Configured in `config.yaml` (`guardrails:`), code in `guardrails/`:
+- `injection.py`: the prompt-injection screen;
+- `injection-patterns.yaml`: a copy of SKL-PL-01's patterns, which `agent-backend/tests/test_guardrails.py` keeps identical;
+- `keep_tools.py`: keeps `strict` tool schemas intact.
+
+All four are global and load at start-up.
+```bash
+# list them (admin; free)
+curl -s -H "Authorization: Bearer $LITELLM_MASTER_KEY" http://127.0.0.1:4000/guardrails/list
+```
+Every response names the guardrails that ran in `x-litellm-applied-guardrails`.
+- **Check that they work without spending:** send requests that are blocked *before* the provider: a fake key, an injection inside `<untrusted_email>`, an unknown tool. Each returns 400 with `x-litellm-response-cost: 0`.
+- **Where masking is proven:** only in the harness (`tests/gateway/test_guardrails_gateway.py`), because a masked request reaches the provider.
+- **Change a pattern:** edit `config.yaml`, restart `run-local.sh`, then run the harness suite and the false-positive check (`plan-langchain-guardrails.md`, step A3).
+- **Change the tool allowlist:** it must list exactly the app's kind=LLM tools; `tests/test_guardrails.py` fails otherwise.
+- **Turn one guardrail off in an emergency:** set its `default_on: false` and restart. It is then skipped for every request. Record the change: it weakens ADR-024.
+
+## 9. Model-step runtime and rollback (ADR-023)
+The app chooses how it runs a model step; the gateway is the same either way.
+
+| `LLM_RUNTIME` (agent-backend `.env`) | Model step | Use |
+|---|---|---|
+| `langchain` (default) | LangChain `create_agent` + app middleware (`app/platform/lc_runtime.py`) | normal operation |
+| `sdk` | the original Anthropic-SDK loop (`llm._call_sdk`) | comparison, rollback |
+
+Both runtimes use the same SDK client, virtual keys, gateway, retries, limits and records. Any other value is refused at start-up.
+
+**Rollback** (no data migration, no gateway change):
+1. Set `LLM_RUNTIME=sdk` in `agent-backend/.env`.
+2. Restart the API process (and the workers, if run separately). The runtime is read at start-up.
+3. Check: `GET /api/v1/llm/stats` keeps counting calls; `agent_runs` rows look the same (the runtime is not recorded on the row).
+
+To remove the LangChain packages as well, also uninstall `langchain`, `langchain-anthropic`, `langchain-core`, `langgraph`, `langgraph-checkpoint`, `langgraph-prebuilt`, `langgraph-sdk` and `langsmith`, and drop the two pins from `requirements.txt`. `LLM_RUNTIME=sdk` never imports them.
+
+**Gateway guardrails rollback:** revert `config.yaml` to the commit before ADR-024 (or set each guardrail's `default_on: false`) and restart `run-local.sh`. The app keeps working: without guardrail blocks, the `guardrail_blocked` path is simply never taken.
+
+## 10. Admin UI (loopback only)
+The LiteLLM admin UI is enabled at **http://127.0.0.1:4000/ui** (`LITELLM_ADMIN_UI=true` in the gateway's `.env`).
+- **Login:** user `admin` (`UI_USERNAME`), password `UI_PASSWORD` from `litellm-gateway/.env` (generated; read it there, it is never printed). The master key is not accepted.
+- **Refusals:** `run-local.sh` refuses to start with the UI on if `LITELLM_HOST` is not `127.0.0.1`, or if `UI_PASSWORD` is empty.
+- **Turn it off:** set `LITELLM_ADMIN_UI=false` and restart `run-local.sh`.
+- **Rotate the UI password:** clear `UI_PASSWORD` in `.env`, run `python scripts/generate_secrets.py --write .env`, restart.
+- **What you can do there:**
+  - see keys, teams, spend and logs;
+  - see the configured guardrails;
+  - edit keys and teams. The UI has full admin rights, so make lasting changes in `keys.yaml` and apply them with `./provision-keys.sh`; `./provision-keys.sh --check` reports anything changed by hand.
+  - Models come from `config.yaml` only (`store_model_in_db: false`).

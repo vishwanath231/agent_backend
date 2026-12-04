@@ -8,7 +8,7 @@ from decimal import Decimal
 from sqlalchemy import select
 
 from app.agents import matching
-from app.agents.procurement import extraction, service, supplier_followups
+from app.agents.procurement import extraction, quote_guard, service, supplier_followups
 from app.agents.textparse import dates_in
 from app.core.errors import ToolError
 from app.core.money import D, money
@@ -404,8 +404,7 @@ def extract_quote(ctx: Ctx) -> Envelope:
     if sq.qty is None and rfq:
         sq.qty = rfq.qty  # RFQ quantity applies when the supplier quotes a rate only; recorded as an assumption
         sources["qty"] = "RFQ quantity (supplier quoted rate only)"
-    if rfq and sq.qty is not None and rfq.qty is not None and sq.qty != rfq.qty:
-        conflicts.append({"field": "qty", "values": [str(sq.qty), str(rfq.qty)], "note": "quoted qty differs from RFQ"})
+    # a quoted quantity that differs from the RFQ is a blocking SQ-0 reason (QTY_BASIS_MISMATCH), raised by quote_guard below
     conflicts += service.footing(db, sq)
     if ex.suspected_instructions:
         conflicts.append({"field": "suspected_instructions", "values": ex.suspected_instructions,
@@ -420,10 +419,14 @@ def extract_quote(ctx: Ctx) -> Envelope:
     missing += lgaps
     sq.missing_fields, sq.conflicts = missing, conflicts
     sq.confidence = Decimal(str(ex.confidence))
-    hard_conflict = any(c["field"] == "total" for c in conflicts)
+    # SQ-0 fail-safe guard: terms the v2 contract cannot carry (discounts, shared or unclassified charges, UoM, quantity basis)
+    blocking = quote_guard.apply(db, sq, AG, source=(stype, content, msg.body_text if stype != "email" else None))
+    conflicts = sq.conflicts
+    hard_conflict = any(c["field"] == "total" for c in conflicts) or bool(blocking)
     sq.status = "conflict" if hard_conflict else ("needs_info" if (lc is None or sq.unit_price is None) else "accepted_for_comparison")
     if sq.status != "accepted_for_comparison":
-        _human_queue(db, sq, "; ".join(c["note"] for c in conflicts) or ", ".join(missing))
+        _human_queue(db, sq, "; ".join(c["note"] for c in conflicts if not c.get("resolved") and c.get("blocking", True))
+                     or ", ".join(missing))
     if rs:
         rs.status = "responded"
     # supersede an older quote from the same supplier on the same RFQ (revised quotation)
@@ -512,6 +515,10 @@ def draft_po(ctx: Ctx) -> Envelope:
         return fail(AG, ctx.capability, "APPROVAL_INVALID", "no approved supplier selection")
     approvals.verify_for_execution(db, c.selection_approval_id, "AP-SUP-SELECT", c.id)
     sq = db.get(SupplierQuotation, c.selected_quotation_id)
+    blocking = quote_guard.check(db, sq)  # SQ-0: revalidate before any PO is created from the quotation
+    if blocking:
+        return fail(AG, ctx.capability, "QUOTE_NEEDS_REVIEW",
+                    f"{sq.id} needs review before a PO can be drafted: {quote_guard.codes(blocking)}")
     rfq = db.get(Rfq, c.rfq_id)
     s = db.get(Supplier, sq.supplier_id)
     item = db.get(Item, rfq.item_id)

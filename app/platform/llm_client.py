@@ -38,6 +38,26 @@ from app.core.errors import ToolError
 log = logging.getLogger(__name__)
 _sleep = time.sleep  # indirection so tests can observe back-off without waiting
 
+# Response headers of the current model call (LiteLLM call id, model, cost), captured by a public httpx response hook
+# on the SDK client. The LangChain runtime sets a dict here around each call (lc_runtime.GatewayCallMiddleware);
+# outside such a call the hook does nothing. The sdk runtime reads headers from `with_raw_response` instead.
+response_sink: contextvars.ContextVar[dict | None] = contextvars.ContextVar("llm_response_sink", default=None)
+
+
+def _capture_headers(response) -> None:
+    sink = response_sink.get()
+    if sink is not None:
+        sink["headers"] = {k.lower(): v for k, v in response.headers.items()}
+
+
+def http_client(transport=None):
+    """The HTTP client of every gateway SDK client: the SDK's default client plus the header-capturing hook.
+    `transport` is for tests (mock transport); production uses the default."""
+    import anthropic
+
+    kw = {"transport": transport} if transport is not None else {}
+    return anthropic.DefaultHttpxClient(event_hooks={"response": [_capture_headers]}, **kw)
+
 # Agent -> settings attribute holding its virtual key. Agents not listed (peer stubs) have no model access.
 IDENTITIES = {"AG-02": "litellm_sales_api_key", "AG-04": "litellm_procurement_api_key",
               "evaluation": "litellm_eval_api_key", "dev": "litellm_dev_api_key"}
@@ -58,7 +78,14 @@ CATEGORIES: dict[str, tuple[str, bool]] = {
     "budget_exceeded": ("LLM_BUDGET_EXCEEDED", False),
     "context_window": ("LLM_CONTEXT_TOO_LARGE", False),
     "invalid_request": ("LLM_INVALID_REQUEST", False),
+    # A gateway guardrail refused the request or the response (../litellm-gateway/config.yaml). Never retried and
+    # never sent to a fallback model (another model would get the same content): the task goes to human review.
+    "guardrail_blocked": ("LLM_GUARDRAIL_BLOCKED", False),
 }
+
+# Guardrails configured in the gateway; anything else that looks like a guardrail block is reported as "unknown".
+GUARDRAILS = frozenset({"block-credentials", "mask-payment-data", "prompt-injection-screen", "tool-allowlist"})
+_GUARDRAIL_IN_TEXT = re.compile(r"Guardrail: ([A-Za-z0-9_-]+)|Content blocked: ([A-Za-z0-9_-]+)")
 
 _SECRET = re.compile(r"(sk-[A-Za-z0-9_\-]{6})[A-Za-z0-9_\-]+|(Bearer\s+)[A-Za-z0-9_\-.]+|([0-9a-f]{12})[0-9a-f]{52}", re.I)
 
@@ -76,9 +103,10 @@ class GatewayError(Exception):
     """A model call that failed after this layer's retries. `category` drives fallback and task retry decisions."""
 
     def __init__(self, category: str, message: str, *, status: int | None = None, retry_after_s: float | None = None,
-                 retries: int = 0, call_id: str | None = None):
+                 retries: int = 0, call_id: str | None = None, guardrail: str | None = None):
         super().__init__(message)
         self.category, self.status, self.retry_after_s, self.retries, self.call_id = category, status, retry_after_s, retries, call_id
+        self.guardrail = guardrail
 
     @property
     def retryable(self) -> bool:
@@ -89,6 +117,8 @@ class GatewayError(Exception):
         extra: dict[str, Any] = {"retryable": retryable, "category": self.category, "retries": self.retries}
         if self.retry_after_s is not None:
             extra["retry_after_s"] = self.retry_after_s
+        if self.guardrail is not None:
+            extra["guardrail"] = self.guardrail
         return ToolError(f"LLM {self.category}: {redact(str(self), 300)}", code=code, extra=extra)
 
 
@@ -103,6 +133,27 @@ def _retry_after(headers) -> float | None:
             except ValueError:
                 return None
     return None
+
+
+def guardrail_of(exc) -> str | None:
+    """Name of the gateway guardrail that blocked this 400, or None if it is not a guardrail block.
+
+    Pre-call blocks carry error.provider_specific_fields.guardrail_name; post-call blocks only say
+    "Guardrail raised an exception, Guardrail: <name>, ...". The matched text is never returned."""
+    body = getattr(exc, "body", None)
+    err = body.get("error") if isinstance(body, dict) else None
+    psf = err.get("provider_specific_fields") if isinstance(err, dict) else None
+    if isinstance(psf, dict):
+        name = psf.get("guardrail_name") or psf.get("guardrail")
+        if isinstance(name, str) and name:
+            return name if name in GUARDRAILS else "unknown"
+    text = str(err.get("message", "")) if isinstance(err, dict) else str(exc)
+    low = text.lower()
+    if not ("content blocked" in low or "guardrail" in low):
+        return None
+    m = _GUARDRAIL_IN_TEXT.search(text)
+    name = next((g for g in (m.groups() if m else ()) if g), None)
+    return name if name in GUARDRAILS else "unknown"
 
 
 def classify(exc: Exception) -> GatewayError:
@@ -121,6 +172,10 @@ def classify(exc: Exception) -> GatewayError:
     hdrs = exc.response.headers if exc.response is not None else None
     call_id = hdrs.get("x-litellm-call-id") if hdrs is not None else None
     ra = _retry_after(hdrs)
+    if st == 400 and (guardrail := guardrail_of(exc)) is not None:
+        # only the guardrail's name is kept: the error text may quote the blocked content
+        return GatewayError("guardrail_blocked", f"blocked by gateway guardrail {guardrail}", status=st, call_id=call_id,
+                            guardrail=guardrail)
     if "budget" in low and ("exceed" in low or "crossed" in low):
         cat = "budget_exceeded"
     elif st == 429:
@@ -156,11 +211,30 @@ class CallContext:
     task_id: str | None = None
     trace_id: str | None = None
     correlation_id: str | None = None
+    step_id: str | None = None  # MA-1: one per model step (= one agent_runs row)
+    runtime: str | None = None  # langchain | sdk
 
-    def tags(self) -> list[str]:
+    def tags(self, seq: int | None = None, att: int | None = None) -> list[str]:
+        """Gateway request tags: ids only, never content. MA-1 adds step / seq (call number in the step) / att (retry
+        attempt of that call, 0-based) / rt (runtime)."""
         pairs = [("agent", self.agent_id), ("purpose", self.purpose), ("skill", self.skill_ref or self.skill_id),
-                 ("task", self.task_id), ("trace", self.trace_id), ("corr", self.correlation_id)]
-        return [f"{k}:{v}" for k, v in pairs if v]
+                 ("task", self.task_id), ("trace", self.trace_id), ("corr", self.correlation_id), ("step", self.step_id),
+                 ("seq", seq), ("att", att), ("rt", self.runtime)]
+        return [f"{k}:{v}" for k, v in pairs if v is not None and v != ""]
+
+
+call_log = logging.getLogger("app.llm.calls")
+
+
+def log_call(ctx: CallContext, *, seq: int | None, att: int, alias: str, status: str, model: str | None = None,
+             call_id: str | None = None, tokens: tuple[int, int] = (0, 0), cost_usd: float | None = None,
+             ms: int | None = None) -> None:
+    """MA-1 per-call metadata line (one per gateway attempt). Ids, counts and status only: never prompt, response,
+    document text, addresses, keys or header values other than the gateway call id and cost."""
+    call_log.info("llm_call step=%s seq=%s att=%s rt=%s agent=%s skill=%s task=%s trace=%s alias=%s model=%s call_id=%s "
+                  "in=%s out=%s cost_usd=%s ms=%s status=%s",
+                  ctx.step_id, seq, att, ctx.runtime, ctx.agent_id, ctx.skill_ref or ctx.skill_id, ctx.task_id, ctx.trace_id,
+                  alias, model, call_id, tokens[0], tokens[1], cost_usd, ms, status)
 
 
 @dataclass
@@ -272,14 +346,14 @@ class GatewayClient:
             if c is None or c.api_key != key:
                 # An explicit api_key is "total" in SDK 2.x: no ANTHROPIC_API_KEY / AUTH_TOKEN / profile is read from the
                 # environment, so no ambient credential can ride along to the gateway.
-                c = anthropic.Anthropic(base_url=s.litellm_base_url, api_key=key, max_retries=0,
+                c = anthropic.Anthropic(base_url=s.litellm_base_url, api_key=key, max_retries=0, http_client=http_client(),
                                         timeout=s.llm_request_timeout_seconds)
                 self._clients[ck] = c
             return c
 
     def create(self, ctx: CallContext, *, alias: str, system: str, messages: list[dict], max_tokens: int,
                output_format: dict | None = None, tools: list[dict] | None = None, deadline: float | None = None,
-               stream: bool | None = None) -> LLMResult:
+               stream: bool | None = None, seq: int | None = None) -> LLMResult:
         s = get_settings()
         client = self.sdk(identity_for(ctx.agent_id))
         kw: dict[str, Any] = {"model": alias, "max_tokens": max_tokens, "system": system, "messages": messages,
@@ -295,15 +369,24 @@ class GatewayClient:
         t0 = time.monotonic()
         with admission.slot(ctx.agent_id, min(s.llm_admission_wait_s, max(0.1, deadline - time.monotonic()))):
             while True:
+                kw["extra_body"] = {"litellm_metadata": {"tags": ctx.tags(seq=seq, att=retries)}}  # per attempt (MA-1)
+                ta = time.monotonic()
                 try:
                     msg, headers = self._send(client, kw, use_stream)
-                    return self._result(msg, headers, alias, retries, t0)
+                    res = self._result(msg, headers, alias, retries, t0)
+                    log_call(ctx, seq=seq, att=retries, alias=alias, status="ok", model=res.model, call_id=res.call_id,
+                             tokens=(res.input_tokens, res.output_tokens), cost_usd=res.cost_usd,
+                             ms=int((time.monotonic() - ta) * 1000))
+                    return res
                 except Exception as exc:  # noqa: BLE001 - classified below; never logged with content
                     err = exc if isinstance(exc, GatewayError) else classify(exc)
                     err.retries = retries
                     wait = self._next_wait(err, retries, deadline)
-                    log.warning("llm call failed agent=%s purpose=%s alias=%s category=%s status=%s retry=%s wait=%s call_id=%s",
-                                ctx.agent_id, ctx.purpose, alias, err.category, err.status, retries, wait, err.call_id)
+                    log_call(ctx, seq=seq, att=retries, alias=alias, status=err.category, call_id=err.call_id,
+                             ms=int((time.monotonic() - ta) * 1000))
+                    log.warning("llm call failed agent=%s purpose=%s alias=%s category=%s status=%s retry=%s wait=%s call_id=%s step=%s seq=%s",
+                                ctx.agent_id, ctx.purpose, alias, err.category, err.status, retries, wait, err.call_id,
+                                ctx.step_id, seq)
                     if wait is None:
                         raise err from (None if isinstance(exc, GatewayError) else exc)
                     _sleep(wait)

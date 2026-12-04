@@ -1,6 +1,7 @@
 """Application settings. All secrets come from the environment; nothing is hardcoded."""
 from __future__ import annotations
 
+import os
 from functools import lru_cache
 from pathlib import Path
 
@@ -68,6 +69,9 @@ class Settings(BaseSettings):
     # There is no direct-to-Anthropic path: the provider key lives only in the gateway container, and a gateway
     # failure is an error, never a silent switch to another route.
     llm_mode: str = ""  # mock | gateway ("" = derived from the deprecated LLM_PROVIDER, see _check_llm)
+    # Runtime of one model step (ADR-023): langchain (LangChain create_agent + app middleware) | sdk (the original
+    # Anthropic-SDK loop, kept for comparison and rollback). Same gateway, key, limits and records either way.
+    llm_runtime: str = "langchain"
     llm_provider: str = ""  # DEPRECATED: fixture -> LLM_MODE=mock; anthropic/foundry are refused (use the gateway)
     litellm_base_url: str = "http://127.0.0.1:4000"
     litellm_sales_api_key: SecretStr = SecretStr("")        # AG-02 virtual key
@@ -117,6 +121,10 @@ class Settings(BaseSettings):
 
 
 LLM_MODES = {"mock", "gateway"}
+LLM_RUNTIMES = {"langchain", "sdk"}
+# LangSmith / LangChain tracing would send prompts (customer and supplier business data) to a third party.
+TRACING_ENV = ("LANGSMITH_API_KEY", "LANGCHAIN_API_KEY", "LANGSMITH_ENDPOINT", "LANGCHAIN_ENDPOINT")
+TRACING_ON_ENV = ("LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2", "LANGCHAIN_TRACING", "LANGSMITH_TRACING_V2")
 
 
 def _check_llm(s: Settings) -> None:
@@ -133,6 +141,16 @@ def _check_llm(s: Settings) -> None:
             raise RuntimeError(f"LLM_PROVIDER is deprecated; set LLM_MODE to one of {sorted(LLM_MODES)}")
     if s.llm_mode not in LLM_MODES:
         raise RuntimeError(f"LLM_MODE must be one of {sorted(LLM_MODES)}, got {s.llm_mode!r}")
+    s.llm_runtime = (s.llm_runtime or "").strip().lower()
+    if s.llm_runtime not in LLM_RUNTIMES:
+        raise RuntimeError(f"LLM_RUNTIME must be one of {sorted(LLM_RUNTIMES)}, got {s.llm_runtime!r}")
+    on = [n for n in TRACING_ON_ENV if os.environ.get(n, "").strip().lower() in {"1", "true", "yes"}]
+    if on:
+        raise RuntimeError(f"{', '.join(on)} must not enable tracing: prompts are business data and may not leave for LangSmith")
+    if s.app_env == "production":
+        present = [n for n in TRACING_ENV if os.environ.get(n)]
+        if present:
+            raise RuntimeError(f"{', '.join(present)} must not be set in production (no LangSmith tracing or telemetry)")
     if legacy in {"anthropic", "foundry"}:
         raise RuntimeError(f"LLM_PROVIDER={legacy} conflicts with LLM_MODE={s.llm_mode}; remove LLM_PROVIDER")
     for name, v in (("LLM_REQUEST_TIMEOUT_SECONDS", s.llm_request_timeout_seconds), ("LLM_ADMISSION_WAIT_S", s.llm_admission_wait_s)):

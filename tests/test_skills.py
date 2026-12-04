@@ -123,11 +123,12 @@ def test_correct_selection_for_every_binding(reg, db):
     from app.platform import skills
 
     for s in reg.skills.values():
+        major = int(s.meta.version.split(".")[0])  # each skill at its own major (SKL-PR-02 is 2.x since C2-D1)
         for b in s.meta.bindings:
             for agent in s.meta.agents:
                 if b.purpose:
-                    assert skills.select(db, agent, purpose=b.purpose).id == s.id
-                assert skills.select(db, agent, skill_id=s.id, major=1).id == s.id
+                    assert skills.select(db, agent, purpose=b.purpose, major=major).id == s.id
+                assert skills.select(db, agent, skill_id=s.id, major=major).id == s.id
 
 
 def test_incorrect_selection_is_refused(reg, db):

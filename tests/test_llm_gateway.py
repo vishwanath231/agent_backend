@@ -73,7 +73,8 @@ def gw(monkeypatch, fresh_db):
     def sdk(self, identity):
         c = real_sdk(self, identity)  # production construction: base_url, the identity's key, retries off
         assert c.max_retries == 0 and str(c.base_url).rstrip("/") == BASE
-        return c.with_options(http_client=httpx2.Client(transport=httpx2.MockTransport(handler)))
+        # the production HTTP client (with its header-capturing hook), only the transport is the mock
+        return c.with_options(http_client=llm_client.http_client(transport=httpx2.MockTransport(handler)))
 
     monkeypatch.setattr(llm_client.GatewayClient, "sdk", sdk)
     monkeypatch.setattr(llm_client, "_client", None)
@@ -323,11 +324,11 @@ def test_low_confidence_escalates_once_to_reasoning_model(gw, monkeypatch):
 
     monkeypatch.setattr(get_settings(), "llm_escalation_enabled", True)
     gw["responses"] += [ok({**EXTRACT, "confidence": 0.3}, model="claude-sonnet-5-5"),
-                        ok({**EXTRACT, "confidence": 0.4}, model="claude-opus-5-5")]  # still low: no second escalation
+                        ok({**EXTRACT, "confidence": 0.4}, model="claude-sonnet-5-5")]  # still low: no second escalation
     with _db() as db:
         ext, _, meta = sx.extract(db, ENQ, "AG-02", None)
         assert [_body(r)["model"] for r in gw["requests"]] == ["standard-model", "reasoning-model"]
-        assert meta["route"] == "escalation" and meta["model"] == "claude-opus-5-5" and ext.confidence == 0.4
+        assert meta["route"] == "escalation" and meta["model"] == "claude-sonnet-5-5" and ext.confidence == 0.4
         assert [(r.route, r.routed_from) for r in _runs(db)[-2:]] == [("primary", None), ("escalation", "standard-model")]
 
 

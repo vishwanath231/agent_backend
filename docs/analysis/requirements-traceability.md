@@ -59,11 +59,11 @@ Test files: `xwf` = `tests/test_xwf01_scenario.py`, `fail` = `tests/test_failure
 | PR-FR-09 | Supplier RFQ generation | `PRC.DRAFT_RFQ`, `render.rfq_pdf` | xwf | VERIFIED | |
 | PR-FR-10 | RFQ approval and dispatch | AP-RFQ-SEND, `PRC.SEND_RFQ` | xwf | TESTED | |
 | PR-FR-11 | Supplier mail monitoring and classification | `PRC.MONITOR_MAIL` (PROPOSED name) | xwf | TESTED | |
-| PR-FR-12 | Supplier quote extraction (email/PDF/Excel) | `PRC.EXTRACT_QUOTE`, `documents.py` | xwf | TESTED | Scanned PDFs: NO_TEXT_LAYER → human queue (no OCR) |
+| PR-FR-12 | Supplier quote extraction (email/PDF/Excel) | `PRC.EXTRACT_QUOTE`, `documents.py` | xwf, test_quote_schema, live C2-R1 | TESTED | Scanned PDFs: NO_TEXT_LAYER → human queue (no OCR). SKL-PR-02 2.0.0; multi-line quotes: RFQ item's line only (no discounts / other lines in the contract, R-1) |
 | PR-FR-13 | Parse-failure human queue | `_human_queue`, review PATCH | fail::totals_mismatch | TESTED | |
-| PR-FR-14 | Landed cost and currency normalisation | `service.landed`, `fx_rate` | unit::landed, xwf | TESTED | FX conversion has no test; FX source is a fixture (DP-14) |
-| PR-FR-15 | Supplier quotation comparison | `build_comparison` | xwf, unit::scoring | TESTED | |
-| PR-FR-16 | Supplier recommendation | `build_comparison` reasons | xwf | TESTED | |
+| PR-FR-14 | Landed cost and currency normalisation | `service.landed`, `fx_rate` | unit::landed, xwf | TESTED | FX conversion has no test; FX source is a fixture (DP-14). Single-item quotes only. Since SQ-0 (04-Dec-2026), quotes with discounts, shared or unclassified charges, a UoM mismatch or a different quantity basis go to review and are never ranked (`quote_guard.py`, test_sq0_guard). Computing such terms waits for v3. |
+| PR-FR-15 | Supplier quotation comparison | `build_comparison` | xwf, unit::scoring, test_sq0_guard | TESTED | SQ-0: every quote is revalidated per build; quotes that need review are shown, but not scored or ranked (PR-BR-01) |
+| PR-FR-16 | Supplier recommendation | `build_comparison` reasons | xwf, test_sq0_guard | TESTED | SQ-0: recommendation withheld while any quote of the RFQ needs review |
 | PR-FR-17 | Unapproved supplier exception path | exception reason, B3 band | xwf (RFQ add) | IN PROGRESS | Selecting an unapproved supplier has no end-to-end test |
 | PR-FR-18 | Supplier selection approval | AP-SUP-SELECT, OQ-12 guard | xwf | TESTED | |
 | PR-FR-19 | PO draft generation | `PRC.DRAFT_PO`, `render.po_pdf` | xwf | TESTED | |
@@ -71,7 +71,7 @@ Test files: `xwf` = `tests/test_xwf01_scenario.py`, `fail` = `tests/test_failure
 | PR-FR-21 | PO issue and communication | `PRC.SEND_PO` | xwf | TESTED | |
 | PR-FR-22 | Supplier confirmation and delivery tracking | `PRC.TRACK_CONFIRM`, `/confirmation`, GRN (simulated) | xwf | TESTED | |
 | PR-FR-23 | Supplier reminders and follow-up | `PRC.REMIND_SUPPLIER`, JOB-03 | — | IMPLEMENTED | |
-| PR-FR-24 | Supplier delay management (WF-04) | `start_delay`, `PRC.DELAY_MANAGE` | xwf (delay, duplicate) | TESTED | |
+| PR-FR-24 | Supplier delay management (WF-04) | `start_delay`, `PRC.DELAY_MANAGE` | xwf (delay, duplicate) | TESTED | Live: **verified end to end inside Chapter 13 (C13, 04-Dec-2026, 4 Haiku calls, USD 0.000969)** |
 | PR-FR-25 | Procurement risk identification | risk flags in lookup and comparison | xwf | TESTED | |
 | PR-FR-26 | ERP record updates | TL-PR-14 refuses; fixture `SIM-ERP-*` reference | xwf | BLOCKED | Live ERP needs DP-02 / OQ-03 / OQ-08 |
 | PR-FR-27 | Procurement reports | `procurement/reports.py` | — | IMPLEMENTED | |
@@ -118,7 +118,7 @@ Test files: `xwf` = `tests/test_xwf01_scenario.py`, `fail` = `tests/test_failure
 
 ## PROPOSED: LLM gateway (ADR-016; no source requirement ID)
 The gateway is infrastructure requested on 03-Dec-2026. It serves existing requirements and adds none:
-- SA-FR-28 / PR prompt-injection defences: unchanged, and now verified on the gateway path.
+- SA-FR-28 / PR prompt-injection defences: unchanged, and now verified on the gateway path. Since ADR-024 (04-Dec-2026) the gateway also refuses a call whose untrusted content matches the SKL-PL-01 patterns, so in gateway mode such an e-mail goes to human review instead of being processed with an alert.
 - OQ-18: data leaving the premises is documented.
 
 | Item | Implementation | Tests | Status |
@@ -128,6 +128,13 @@ The gateway is infrastructure requested on 03-Dec-2026. It serves existing requi
 | Rate limits, back-pressure, fairness, retry-after | `llm_client._Admission`, `runtime._claim`, `keys.yaml` | `test_llm_gateway.py`, `tests/gateway`, `test_postgres.py` | TESTED (mock upstream) |
 | Usage attribution and monitoring without content | migration 0010, `/api/v1/llm/*`, `/metrics` | `test_llm_gateway.py`, `tests/gateway` spend-log test | TESTED |
 | Live Anthropic behaviour | `tests/gateway/test_live_smoke.py` | — | NOT RUN (no key; needs approval) |
+| Gateway guardrails: credentials blocked, payment data masked, injection screened, tool allowlist (ADR-024) | `../litellm-gateway/config.yaml` `guardrails:`, `guardrails/*.py` | `tests/gateway/test_guardrails_gateway.py` (16), `tests/test_guardrails.py` (13) | TESTED (mock upstream); blocking also checked on the local gateway |
+| Guardrail block → no retry, no fallback, human review (D3) | `llm_client.classify`/`guardrail_of`, `runtime._guardrail_blocked` | `tests/test_guardrails.py` | TESTED |
+| LangChain model-step runtime, SDK runtime kept for rollback (ADR-023) | `app/platform/lc_runtime.py`, `llm._call`/`_call_sdk`, `LLM_RUNTIME` | `tests/test_lc_runtime.py` (17); `test_llm_gateway.py` + `tests/gateway` on both runtimes | TESTED (mock upstream); live NOT RUN (C2, needs approval) |
+| LangChain Phase 1: explicit ProviderStrategy, built-in refusal + call limit, no private LangChain methods (ADR-023 amendment) | `app/platform/lc_runtime.py`, `llm_client.http_client` | `tests/test_lc_runtime.py` (23), `tests/gateway/test_lc_runtime_gateway.py` (6) on both runtimes | TESTED (mock upstream); live NOT RUN (not approved) |
+| C2 live validation (Foundry, Haiku 5.5 + Sonnet 5.5) | `tests/live/` (approval-gated), `litellm-gateway/scripts/c2_*.py` | `c2-live-validation-report.md` | VERIFIED live for gateway, guardrails, accounting, AG-02 Chapter 13 sales half; **AG-04 quote extraction blocked (C2-D1)** |
+| C2-D1 fix: provider-compatible supplier-quote schema (SKL-PR-02 2.0.0) | `extraction.QuoteExtractionLLM.to_canonical`, skill v2 | `tests/test_quote_schema.py`; C2-R1 live | VERIFIED live (Chapter 13, multi-line PDF/Excel) |
+| No LangSmith tracing / telemetry; no LangGraph persistence | `lc_runtime` env lock, `config._check_llm`, `pyproject.toml` | `tests/test_lc_runtime.py` (tracing tests) | TESTED |
 
 
 ## Review of 04-Dec-2026: corrections and decisions

@@ -14,3 +14,6 @@ cryptography>=43        # Outlook refresh token encryption at rest (platform/out
 anthropic>=0.40
 pyyaml>=6.0
 psycopg[binary]>=3.2
+# Agent model-step runtime (ADR-023, plan-langchain-guardrails.md): exact pins, upgrades re-run steps B2-B5.
+langchain==1.5.2
+langchain-anthropic==1.8.0

@@ -23,6 +23,7 @@ import inspect
 import json
 import logging
 import time
+import uuid
 from collections.abc import Callable
 from datetime import datetime, time as dtime, timezone
 from decimal import Decimal
@@ -45,8 +46,10 @@ log = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
 
 # Fallback estimate, INR per million tokens (USD list price x 84), used when the gateway reports no cost.
-# An unknown model is costed at the Opus rate (over-estimates, so the budget cap errs on the safe side).
-PRICE_INR_PER_MTOK = {"claude-opus-5-5": (336, 1680), "claude-haiku-5-5": (8.4, 42), "claude-sonnet-5-5": (168, 840)}
+# Only Haiku 5.5 and Sonnet 5.5 are used (user decision 04-Dec-2026; Opus removed). An unknown model is costed at the
+# Sonnet rate, the most expensive model in use, so the budget cap errs on the safe side.
+PRICE_INR_PER_MTOK = {"claude-haiku-5-5": (8.4, 42), "claude-sonnet-5-5": (168, 840)}
+UNKNOWN_MODEL_PRICE_INR_PER_MTOK = PRICE_INR_PER_MTOK["claude-sonnet-5-5"]
 PROVIDER_GATEWAY, PROVIDER_FIXTURE = "litellm", "fixture"
 MAX_TOOL_ROUNDS = 4
 MAX_TOOL_DENIALS = 2
@@ -83,7 +86,7 @@ def _budget_inr(db: Session) -> Decimal:
 def _cost_inr(model: str, tokens: tuple[int, int], cost_usd: float | None) -> Decimal:
     if cost_usd is not None and cost_usd > 0:
         return Decimal(str(cost_usd)) * Decimal(str(get_settings().usd_inr_rate))
-    pin, pout = PRICE_INR_PER_MTOK.get(model, (336, 1680))
+    pin, pout = PRICE_INR_PER_MTOK.get(model, UNKNOWN_MODEL_PRICE_INR_PER_MTOK)
     return (Decimal(tokens[0]) * Decimal(str(pin)) + Decimal(tokens[1]) * Decimal(str(pout))) / Decimal(1_000_000)
 
 
@@ -207,7 +210,8 @@ def structured(
 
     task = db.get(Task, task_id) if task_id else None
     ctx = CallContext(agent_id=agent_id, purpose=purpose, skill_id=route.skill_id, skill_ref=skill_ref, task_id=task_id,
-                      trace_id=trace_id_var.get(), correlation_id=(task.workflow_id if task and task.workflow_id else task_id))
+                      trace_id=trace_id_var.get(), correlation_id=(task.workflow_id if task and task.workflow_id else task_id),
+                      runtime=s.llm_runtime)
     deadline = time.monotonic() + route.max_duration_s
     alias, kind, routed_from = route.preferred, "primary", None
     accepted: tuple[T, dict] | None = None  # a valid result kept while an escalation is attempted
@@ -215,9 +219,11 @@ def structured(
 
     while True:
         prompt_hash = hashlib.sha256(json.dumps([purpose, alias, system, content]).encode()).hexdigest()
+        ctx.step_id = str(uuid.uuid4())  # MA-1: one step per route attempt; every gateway call of it is tagged step:<id>
         run = AgentRun(task_id=task_id, agent_id=agent_id, purpose=purpose, provider=PROVIDER_GATEWAY, model=alias,
                        model_alias=alias, prompt_hash=prompt_hash, trace_id=ctx.trace_id, skills=skill_versions,
-                       skill_id=route.skill_id, correlation_id=ctx.correlation_id, route=kind, routed_from=routed_from)
+                       skill_id=route.skill_id, correlation_id=ctx.correlation_id, route=kind, routed_from=routed_from,
+                       step_id=ctx.step_id)
         t0 = time.monotonic()
         try:
             out, res = _call(db, ctx, alias, system, content, schema, output_format, route, deadline, tools, run)
@@ -233,7 +239,8 @@ def structured(
                 continue
             return out, meta
         except GatewayError as err:
-            run.status, run.error_category, run.retries = "error", err.category, err.retries
+            run.status = "guardrail_blocked" if err.category == "guardrail_blocked" else "error"
+            run.error_category, run.retries = err.category, err.retries
             run.gateway_call_id = err.call_id
             run.error = redact(str(err), 2000)
             if accepted is not None:  # escalation failed: the earlier valid result stands
@@ -263,7 +270,19 @@ def _json_schema(schema: type[BaseModel]) -> dict:
 
 def _call(db: Session, ctx: CallContext, alias: str, system: str, content: str, schema: type[T], output_format: dict,
           route: model_routing.Route, deadline: float, tool_ids: list[str] | None, run: AgentRun) -> tuple[T, LLMResult]:
-    """One routed call: optional read-tool rounds, then the structured answer. Fills usage on `run` as it goes."""
+    """One routed model step on the configured runtime (LLM_RUNTIME, ADR-023). Both runtimes send the same requests
+    through the same SDK client and gateway key, and enforce the same limits; `langchain` is the default, `sdk` the
+    comparison and rollback path."""
+    if get_settings().llm_runtime == "langchain":
+        from app.platform import lc_runtime  # imported only here: mock mode never loads LangChain
+
+        return lc_runtime.run_step(db, ctx, alias, system, content, schema, output_format, route, deadline, tool_ids, run)
+    return _call_sdk(db, ctx, alias, system, content, schema, output_format, route, deadline, tool_ids, run)
+
+
+def _call_sdk(db: Session, ctx: CallContext, alias: str, system: str, content: str, schema: type[T], output_format: dict,
+              route: model_routing.Route, deadline: float, tool_ids: list[str] | None, run: AgentRun) -> tuple[T, LLMResult]:
+    """LLM_RUNTIME=sdk: one routed call, optional read-tool rounds, then the structured answer. Fills usage on `run`."""
     messages: list[dict] = [{"role": "user", "content": content}]
     defs, by_name = tool_definitions(ctx.agent_id, tool_ids) if tool_ids else ([], {})
     denials: list[str] = []
@@ -271,7 +290,7 @@ def _call(db: Session, ctx: CallContext, alias: str, system: str, content: str, 
     cost_inr = Decimal(0)
     for _round in range(MAX_TOOL_ROUNDS + 1):
         res = client().create(ctx, alias=alias, system=system, messages=messages, max_tokens=route.max_output_tokens,
-                              output_format=output_format, tools=defs or None, deadline=deadline)
+                              output_format=output_format, tools=defs or None, deadline=deadline, seq=_round + 1)
         totals[0] += res.input_tokens
         totals[1] += res.output_tokens
         cost_inr += _cost_inr(res.model, (res.input_tokens, res.output_tokens), res.cost_usd)
@@ -305,7 +324,7 @@ def _mock(db, purpose, route, system, content, schema, fixture, agent_id, task_i
     prompt_hash = hashlib.sha256(json.dumps([purpose, route.preferred, system, content]).encode()).hexdigest()
     run = AgentRun(task_id=task_id, agent_id=agent_id, purpose=purpose, provider=PROVIDER_FIXTURE, model="fixture-rules",
                    model_alias=route.preferred, prompt_hash=prompt_hash, trace_id=trace_id_var.get(), skills=skill_versions,
-                   skill_id=route.skill_id, route="primary", retries=0)
+                   skill_id=route.skill_id, route="primary", retries=0, step_id=str(uuid.uuid4()))
     t0 = time.monotonic()
     try:
         out = schema.model_validate(fixture(content).model_dump())

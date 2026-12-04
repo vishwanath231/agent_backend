@@ -35,7 +35,7 @@ Extra keys and processes only divide the same quota more finely. `config.yaml` t
 - In the task queue, an agent at its running-task cap stops being preferred, so the other agent's queued tasks are claimed first. When nothing else is queued, its own tasks still run. This is verified in `test_a_saturated_agent_does_not_starve_the_other`.
 
 ## Setting the numbers
-1. Read the Console **Limits** page for the workspace of `ANTHROPIC_API_KEY`, for each model class you map (Haiku, Sonnet and Opus have separate limits).
+1. Read the Console **Limits** page for the workspace of `ANTHROPIC_API_KEY`, for each model class you map (Haiku and Sonnet have separate limits; Opus is not used).
 2. Team rpm/tpm: about 80% of the **lowest** relevant account limit (headroom for retries and other users of the workspace). Set `LLM_PROVIDER_RPM_LIMIT` / `LLM_PROVIDER_TPM_LIMIT`.
 3. Agent shares: each about 40% of the team value. Their sum may exceed the team value; the team limit still caps the total.
 4. `max_parallel_requests` per key is roughly `rpm × average call seconds ÷ 60`, rounded up.

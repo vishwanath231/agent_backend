@@ -68,6 +68,10 @@ def stats(minutes: int = Query(60, ge=5, le=129600), agent_id: str | None = None
     errors = dict(db.execute(select(AgentRun.error_category, func.count(AgentRun.id))
                              .where(*w, AgentRun.error_category.is_not(None)).group_by(AgentRun.error_category)).all())
     routes = dict(db.execute(select(AgentRun.route, func.count(AgentRun.id)).where(*w).group_by(AgentRun.route)).all())
+    # gateway guardrail blocks per guardrail name (agent_runs.error = "blocked by gateway guardrail <name>")
+    guardrails = {str(e).rsplit(" ", 1)[-1]: n for e, n in db.execute(
+        select(AgentRun.error, func.count(AgentRun.id)).where(*w, AgentRun.error_category == "guardrail_blocked")
+        .group_by(AgentRun.error)).all()}
     p = db.execute(select(func.percentile_cont(0.5).within_group(AgentRun.latency_ms),
                           func.percentile_cont(0.95).within_group(AgentRun.latency_ms),
                           func.coalesce(func.sum(AgentRun.retries), 0)).where(*w)).one()
@@ -77,6 +81,7 @@ def stats(minutes: int = Query(60, ge=5, le=129600), agent_id: str | None = None
         "totals": {"calls": calls, "failed": calls - int(okc)},
         "by_alias": group(AgentRun.model_alias), "by_model": group(AgentRun.model), "by_agent": group(AgentRun.agent_id),
         "errors_by_category": errors,
+        "guardrail_blocks": guardrails,
         "rate_limit_events": int(errors.get("rate_limited", 0)), "backpressure_events": int(errors.get("backpressure", 0)),
         "fallbacks": int(routes.get("fallback", 0)), "escalations": int(routes.get("escalation", 0)),
         "retries": int(p[2]), "latency_ms": {"p50": int(p[0] or 0), "p95": int(p[1] or 0)},

@@ -12,7 +12,7 @@ Agents are **capabilities**: typed handlers that run as queued tasks and return 
 | Extract supplier quote | `QuoteExtraction` (value + locator per field) | grounding, footing, landed cost in code |
 | Extract ETA | `EtaExtraction` | date must appear in the text |
 
-The model never receives write tools. The `fixture` provider implements the same schemas with rules, so tests and demos are deterministic and free. The `anthropic` provider uses `claude-opus-5-5` (extraction) and `claude-haiku-5-5` (classification) through `messages.parse` with Pydantic output.
+The model never receives write tools. The `fixture` provider implements the same schemas with rules, so tests and demos are deterministic and free. The `anthropic` provider uses `claude-sonnet-5-5` (extraction) and `claude-haiku-5-5` (classification) through `messages.parse` with Pydantic output.
 
 ## AG-02 capabilities
 `SALES.MONITOR_MAIL` (L4), `SALES.EXTRACT_ENQUIRY`, `SALES.IDENTIFY_CUSTOMER`, `SALES.DRAFT_QUOTATION`, `SALES.SUBMIT_APPROVAL`, `SALES.SEND_QUOTATION` (execution only after approval), `SALES.FOLLOWUP_DRAFT`, `SALES.REPORT_PIPELINE`, `SALES.LOST_ANALYSIS`.

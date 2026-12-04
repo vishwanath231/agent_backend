@@ -96,3 +96,50 @@ def xlsx_quote_sup019(total: str | None = None, qty: int = 100) -> bytes:
 
 def b64(data: bytes) -> str:
     return base64.b64encode(data).decode()
+
+
+# --- C2-D1 / C2-R1: representative multi-line supplier quotations (synthetic). The RFQ item is Aluminium billet 6063-T6.
+MULTILINE_ITEM = "Aluminium billet 6063-T6"
+
+
+def pdf_quote_multiline() -> bytes:
+    """Three quoted lines; the RFQ item is line 2. Order-level freight, GST and grand total; terms below."""
+    from fpdf import FPDF
+
+    pdf = FPDF()
+    pdf.add_page()
+    pdf.set_font("Helvetica", size=11)
+    lines = ["Kaveri Extrusions Pvt Ltd - QUOTATION Q-7781", "Ref: your RFQ for Aluminium billet 6063-T6", "Currency: INR",
+             "1. Aluminium rod 6061 dia 25 mm - 50 kg @ 310.00 per kg - Amount 15500.00",
+             "2. Aluminium billet 6063-T6 - 100 kg @ 281.00 per kg - Amount 28100.00",
+             "3. Aluminium sheet 2 mm - 20 kg @ 345.00 per kg - Amount 6900.00",
+             "Special discount 2% on line 2", "Freight (all lines): 1800", "GST @18% on all lines",
+             "Grand total (all lines): 61614.00", "Lead time: 9 days from PO", "Payment terms: 30 days credit",
+             "Valid till 20-Dec-2026", "Billet supplied with mill test certificate as per your specification."]
+    for ln in lines:
+        pdf.cell(0, 8, ln, new_x="LMARGIN", new_y="NEXT")
+    return bytes(pdf.output())
+
+
+def xlsx_quote_multiline() -> bytes:
+    """Line table with the RFQ item on the third line; item-specific freight, GST and total; terms in label/value cells."""
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Quote"
+    rows = [("Godavari Metals - Quotation", None, None, None, None), ("Currency", "INR", None, None, None),
+            ("Item", "Qty", "UoM", "Rate", "Amount"),
+            ("Aluminium sheet 2 mm", 20, "kg", 340, 6800), ("Aluminium rod 6061 dia 25 mm", 50, "kg", 305, 15250),
+            ("Aluminium billet 6063-T6", 100, "kg", 276, 27600), (None, None, None, None, None),
+            ("Freight for billet", 2500, None, None, None), ("GST @18% on billet", 5418, None, None, None),
+            ("Billet total", 35518, None, None, None), ("Lead time", "10 days", None, None, None),
+            ("Payment terms", "45 days credit", None, None, None), ("Valid till", "05-Jan-2027", None, None, None),
+            ("Note", "Mill test certificate not available for billet", None, None, None)]
+    for r, row in enumerate(rows, 1):
+        for c, v in enumerate(row, 1):
+            if v is not None:
+                ws.cell(r, c, v)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
