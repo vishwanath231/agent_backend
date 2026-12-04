@@ -355,3 +355,78 @@ def test_no_private_langchain_method_is_overridden():
         own = {n for n in vars(cls) if n.startswith("_") and not (n.startswith("__") and n.endswith("__")) and n != "_abc_impl"}
         base_private = {n for n in own if any(n in vars(b) for b in cls.__mro__[1:])}
         assert not base_private, f"{cls.__name__} overrides private base methods {base_private}"
+
+
+# ------------------------------------------------------------------ stabilisation checks (B3, B4)
+def test_step_limit_cannot_extend_the_five_call_limit_even_with_parallel_tools_and_retries(gw, runtime, sa02_tools, monkeypatch):  # noqa: F811
+    """B3. Worst case per round: three parallel tool calls plus a transient retry. The run still stops after exactly
+    5 model calls, by the call limit (SCHEMA_INVALID), never by the LangGraph step limit (a step-limit stop would raise
+    GraphRecursionError instead). Retries happen inside one model call and parallel tool calls share one tools step,
+    so each round costs a fixed number of steps; the step limit can only ever stop a run earlier, never allow more."""
+    from app.agents.sales.extraction import EnquiryExtraction, fixture_extract
+    from app.core.errors import ToolError
+    from app.models.master import Item
+    from app.platform import lc_runtime, skills
+
+    runtime("langchain")
+    with _db() as db:
+        item_id = db.execute(select(Item.id)).scalars().first()
+
+    def round_(i):
+        return ok("", stop="tool_use", content=[{"type": "tool_use", "id": f"t{i}{k}", "name": "items_get", "input": {"item_id": item_id}}
+                                               for k in range(3)])
+
+    script = []
+    for i in range(8):
+        script += [err(529, "Overloaded", "overloaded_error"), round_(i)]  # each model call: one retry, then 3 tools
+    gw["responses"] += script
+    with _db() as db, pytest.raises(ToolError) as ei:
+        skills.structured(db, agent_id="AG-02", purpose="sales.extract_enquiry", content="x", schema=EnquiryExtraction,
+                          fixture=fixture_extract, tools=["TL-SA-06"])
+    assert ei.value.code == "SCHEMA_INVALID" and "4 tool rounds" in ei.value.detail
+    assert len(gw["requests"]) == 10  # 5 model calls x (1 retry + 1 success); never a 6th call
+    assert lc_runtime.RECURSION_LIMIT == 50
+
+
+def test_bind_tools_override_binds_the_apps_strict_definitions_unchanged():
+    """B4. With tools, the public bind_tools override hands the app's own definitions to LangChain unchanged (strict
+    schemas, additionalProperties false) with tool_choice auto; without tools it binds no tools and no tool_choice."""
+    import anthropic
+
+    import app.agents.tool_registry  # noqa: F401
+    from app.platform import lc_runtime, skills
+    from app.platform.llm import tool_definitions
+
+    s = skills.registry().get("SKL-SA-02")
+    allowed = s.meta.allowed_tools
+    try:
+        s.meta.allowed_tools = ["TL-SA-06"]
+        with _skill_run(s):
+            defs, _ = tool_definitions("AG-02", ["TL-SA-06", "TL-PR-01", "TL-SA-05"])
+    finally:
+        s.meta.allowed_tools = allowed
+    assert [d["name"] for d in defs] == ["items_get"]  # authorisation: other agent's and other skill's tools never offered
+    model = lc_runtime.GatewayChatAnthropic(model="fast-model", client=anthropic.Anthropic(api_key="sk-unused", base_url="http://x"))
+    bound = model.bind_tools(defs, tool_choice="auto")
+    assert bound.kwargs["tools"] == defs and all(t["strict"] is True for t in bound.kwargs["tools"])
+    assert bound.kwargs["tools"][0]["input_schema"]["additionalProperties"] is False
+    assert bound.kwargs["tool_choice"] == {"type": "auto"}
+    empty = model.bind_tools([], tool_choice="auto", strict=True, ls_structured_output_format={"kwargs": {}})
+    assert "tools" not in empty.kwargs and "tool_choice" not in empty.kwargs and "strict" not in empty.kwargs
+
+
+def _skill_run(skill):
+    """Make `skill` the active skill (as skills.execute does), so tool_definitions applies its allowed_tools."""
+    import contextlib
+
+    from app.platform import skills
+
+    @contextlib.contextmanager
+    def cm():
+        run = skills.SkillRun(skill=skill, agent_id="AG-02", capability=None, purpose="t", task_id=None, included=[])
+        tok = skills._stack.set((*skills._stack.get(), run))
+        try:
+            yield run
+        finally:
+            skills._stack.reset(tok)
+    return cm()

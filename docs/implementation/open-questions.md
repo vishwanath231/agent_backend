@@ -24,6 +24,7 @@ These are the source OQs that affect this build, with the default used so work c
 | OQ-26 | Cost variance → re-quote? | Not implemented | — | Finance |
 | OQ-27 / OQ-28 | Hosting; retention and backup | Local Docker only; minimal retention job | compose, JOB-13 | IT |
 | OQ-32 | Sales + Procurement instead of Master + Sales | Built Sales + Procurement as requested | — | Reviewer |
+| A-AG00-1 | The AG-00 BRD (`agents/AG-00-master-agent.md`) and the OUT-M-01…10 output definitions are not in this repository | The AG-00 design (`ag00-master-agent-design.md`) uses P-00/01/02/03/05/07/08/09/10/11 and marks the gaps ASSUMPTION | — | Business / architecture board |
 
 New questions raised during the build (PROPOSED answers in `conflicts-and-gaps.md`): C-01 promised date shown on the quote line, C-02 dispatch buffer, C-04 ETA basis, C-07 approver for unapproved-supplier selection.
 

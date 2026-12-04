@@ -2,7 +2,8 @@
 
 In order:
 
-0. **C2: live check of the LangChain runtime and guardrails on Foundry, after the user approves the spend** (ADR-023, ADR-024; `plan-langchain-guardrails.md` §4).
+0. **C2: live check of the LangChain runtime and guardrails on Foundry, after the user approves the spend.** Plan, budget (max USD 2.00) and stopping conditions: `c2-live-validation-plan.md` (ADR-023, ADR-024).
+0a. **AG-00 Master Agent: design under review** (`docs/architecture/ag00-master-agent-design.md`). Decisions D-1…D-6 are needed, and the AG-00 BRD must be obtained, before any code.
    - One small call per alias through `LLM_RUNTIME=langchain`, plus one masked request, to confirm the guardrails on the live path.
    - Use `tests/gateway/test_live_smoke.py`, with `LITELLM_LIVE_SMOKE=I_APPROVE_SPEND` and the dev key.
    - Then a single Chapter 13 enquiry through the mail simulator with `LLM_MODE=gateway`.

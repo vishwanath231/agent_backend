@@ -2,6 +2,26 @@
 
 Only results that were actually executed are recorded here.
 
+## Regression closure + stabilisation checks: 04-Dec-2026 (backend `feat/langchain-guardrails`, frontend `test/e2e-stability` 34a2b31)
+No runtime code changed (user: stop expanding the framework). Mock upstream only, **0 tokens**.
+```
+B3 step limit vs 5-call limit: worst case (3 parallel tool calls + 1 transient retry per model call, 8 rounds scripted)
+   → stops after exactly 5 model calls (10 HTTP requests incl. retries) with SCHEMA_INVALID from the call limit,
+   never GraphRecursionError: the step limit (50) can only stop a run earlier, never allow a 6th call
+B4 bind_tools override: with tools → the app's definitions bound unchanged (strict true, additionalProperties false,
+   tool_choice auto) and only the agent's + skill's tools offered; without tools → no tools/tool_choice/strict bound
+A  Playwright fixes: auth "next parameter" checks the configured origin (baseURL) + /sales path, not localhost:5174;
+   mock server port follows E2E_MOCK_URL; a11y waits for finite animations (160 ms page fade-in) before axe
+   → the two fixed tests 10/10 passed (repeat-each 5)
+full regression (sequential, no other load):
+   backend full suite (excl. tests/gateway)      langchain 352 passed · sdk 352 passed
+   tests/gateway (harness, real LiteLLM image)  sdk 39 passed, 2 skipped · langchain 39 passed, 2 skipped (live smoke)
+   agent-frontend vitest                         100 passed
+   agent-frontend Playwright mock (Edge, :5175, self-started server)  113 passed, 0 failed, 15 skipped (screenshots, opt-in)
+   ruff → All checks passed; frontend eslint + tsc → clean
+```
+The existing Vite server on :5174 (not started by this work) was left running.
+
 ## Phase 1: LangChain implementation hardened (ADR-023 amendment): 04-Dec-2026, branch `feat/langchain-guardrails`
 Explicit `ProviderStrategy`, `ModelRefusalMiddleware`, `ModelCallLimitMiddleware`; gateway headers via a public httpx response hook (private `ChatAnthropic._create` override removed). No dependency added (`pip check` clean). Mock upstream / in-process mock transport only, **0 tokens**.
 ```
