@@ -2,6 +2,28 @@
 
 Only results that were actually executed are recorded here.
 
+## Automated acceptance (UAT waived by owner decision), SQ0/2, frontend stability: 05-Dec-2026
+Report: `automated-acceptance-report.md`; readiness: `production-readiness-plan.md`. Branch `feat/acceptance-readiness`.
+```
+115 UAT cases (generated from the results): 96 pass (full coverage), 15 pass (partial coverage), 0 fail, 3 not automated,
+  1 n/a (preparation step); 20 still need human judgment. Manual UAT: WAIVED by owner decision (not passed).
+backend full: langchain 412 passed / 75 skipped / 0 failed (37 min 19 s); sdk 412 / 75 / 0 (25 min 30 s)
+  new: test_uat_acceptance.py 15, test_sq0_resolution.py 9; test_sq0_guard note-only test rewritten (stricter)
+gateway harness (real LiteLLM, mock upstream, guardrails on, 0 tokens): langchain 48 passed / 2 skipped; sdk 48 / 2
+ruff clean; alembic check (test DB at 0017) clean; skills check 18/0
+frontend: lint + typecheck clean; vitest 107/107; npm run build OK (no warnings, 16 s); verify:dist OK;
+  playwright mock 112 passed / 15 skipped / 0 failed / 0 flaky (16 min 54 s)
+  a11y flake fixed at the root cause (loader status text pulsed to 1.7:1 contrast; scan now waits for the rendered
+  screen): UI-PR-09 x20 20/20; full a11y x3 141/141
+playwright live against the _test database (API :8011, console :5183): live.chapter13 + live.acceptance 2/2 passed
+  (SQ-0 review in the browser end to end; axe on real-data comparison and review pages: 0 violations)
+defects fixed: KL-01/OBS-01 + two SQ-0 bypasses (SQ0/2), D-AT-01 empty review note via API, OBS-02, OBS-03,
+  review-queue conflict count, live-spec sign-in (test defect), A11Y-01
+0 tokens; no real mailbox; no external send; development database and the :8000 API untouched
+```
+Run incident (not a defect): one pytest call was started while the acceptance API used the test database; it could not
+connect (role connection limit) and was discarded. The test database was reset before every reported run.
+
 ## SQ-0 guard, MA-1 attribution, C13 live delay step: 04-Dec-2026
 Report: `stage-sq0-ma1-c13-report.md`.
 ```
