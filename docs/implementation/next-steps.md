@@ -3,6 +3,7 @@
 In order:
 
 0. **C2: live check of the LangChain runtime and guardrails on Foundry, after the user approves the spend.** Plan, budget (max USD 2.00) and stopping conditions: `c2-live-validation-plan.md` (ADR-023, ADR-024).
+0b. **C2 done (USD 0.061):** fix the supplier-quote schema (C2-D1, needs approval), then re-run C2-03, C2-04 and C2-10 (≈ USD 0.05) before AG-04 goes live. AG-00 documents ready for approval: authorization design, BRD reconciliation (blocked on the BRD), P-10 amendment, implementation plan.
 0a. **AG-00 Master Agent: design under review** (`docs/architecture/ag00-master-agent-design.md`). Decisions D-1…D-6 are needed, and the AG-00 BRD must be obtained, before any code.
    - One small call per alias through `LLM_RUNTIME=langchain`, plus one masked request, to confirm the guardrails on the live path.
    - Use `tests/gateway/test_live_smoke.py`, with `LITELLM_LIVE_SMOKE=I_APPROVE_SPEND` and the dev key.

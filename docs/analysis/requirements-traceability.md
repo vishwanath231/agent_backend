@@ -132,6 +132,7 @@ The gateway is infrastructure requested on 03-Dec-2026. It serves existing requi
 | Guardrail block → no retry, no fallback, human review (D3) | `llm_client.classify`/`guardrail_of`, `runtime._guardrail_blocked` | `tests/test_guardrails.py` | TESTED |
 | LangChain model-step runtime, SDK runtime kept for rollback (ADR-023) | `app/platform/lc_runtime.py`, `llm._call`/`_call_sdk`, `LLM_RUNTIME` | `tests/test_lc_runtime.py` (17); `test_llm_gateway.py` + `tests/gateway` on both runtimes | TESTED (mock upstream); live NOT RUN (C2, needs approval) |
 | LangChain Phase 1: explicit ProviderStrategy, built-in refusal + call limit, no private LangChain methods (ADR-023 amendment) | `app/platform/lc_runtime.py`, `llm_client.http_client` | `tests/test_lc_runtime.py` (23), `tests/gateway/test_lc_runtime_gateway.py` (6) on both runtimes | TESTED (mock upstream); live NOT RUN (not approved) |
+| C2 live validation (Foundry, Haiku 5.5 + Sonnet 5.5) | `tests/live/` (approval-gated), `litellm-gateway/scripts/c2_*.py` | `c2-live-validation-report.md` | VERIFIED live for gateway, guardrails, accounting, AG-02 Chapter 13 sales half; **AG-04 quote extraction blocked (C2-D1)** |
 | No LangSmith tracing / telemetry; no LangGraph persistence | `lc_runtime` env lock, `config._check_llm`, `pyproject.toml` | `tests/test_lc_runtime.py` (tracing tests) | TESTED |
 
 

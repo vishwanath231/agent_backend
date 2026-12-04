@@ -1,6 +1,15 @@
 # AG-00 Master Agent: BRD and technical architecture (design only)
 
-**Status:** PROPOSED design for review (04-Dec-2026). **No AG-00 code exists, and none is written until the architecture is approved.**
+**Status:** design updated with the user's decisions of 04-Dec-2026. **No AG-00 code exists**; implementation waits for separate approval of the BRD reconciliation, the authorisation design and the implementation plan.
+
+**Decisions (user, 04-Dec-2026):**
+- **D-1 approved:** deterministic routing. The model classifies intent and extracts entities; code decides the authorised capabilities. Amendment proposed in `p10-amendment-proposal.md`.
+- **D-2 mandatory:** obtain the original AG-00 BRD. Reconciliation: `ag00-brd-reconciliation.md` (blocked until the BRD arrives).
+- **D-3 provisional:** Phase 1 covers read-only management questions across AG-02 and AG-04. Provisional catalogue: `ag00-brd-reconciliation.md` §2.
+- **D-4 approved:** persistent conversation memory deferred.
+- **D-5 approved:** existing workflow engine, task bus, scheduler, approvals and audit; no explicit LangGraph orchestration.
+- **D-6 approved:** separate gateway key, designed in `ag00-implementation-plan.md` M3.
+- **Security prerequisites:** `ag00-authorization-design.md`. **Plan and acceptance criteria:** `ag00-implementation-plan.md`.
 **Mandate (user, 04-Dec-2026):**
 - AG-00 is a **controlled coordinator, not an autonomous supervisor**.
 - It reuses the existing task bus, workflow engine, RBAC, approvals and audit.

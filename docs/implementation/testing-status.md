@@ -2,6 +2,20 @@
 
 Only results that were actually executed are recorded here.
 
+## C2 live validation (approved): 04-Dec-2026, Foundry via the local gateway, synthetic data, test DB, mail simulator
+**Actual expenditure USD 0.0607674** (gateway spend log; the app ledger agrees per call). Stop at 1.00 and ceiling 2.00 never approached. Temporary keys revoked (now 401). Full report: `c2-live-validation-report.md`.
+```
+aliases: fast → claude-haiku-5-5 (17 billed calls), standard → claude-sonnet-5-5 (5), reasoning → claude-sonnet-5-5 (2)
+C2-00/05a/06a (0 spend): guardrail blocks 400 + cost 0; app guardrail_blocked; removed Opus + dev key on reasoning → 403   PASS
+C2-01 resolution 3/3 · C2-02 native structured output 3/3 · C2-05b masking effect · C2-06b cut-off · C2-08 rate limit · C2-09 parity   PASS
+C2-03 enquiry extraction (Sonnet) PASS · supplier-quote extraction FAIL: Foundry 400 "Schema is too complex." (QuoteExtraction), 0 spend
+C2-04 strict tools accepted; Sonnet did not call a tool (execution not exercised live)
+C2-10 Chapter 13 live: every sales-side assertion PASS (exact numbers); quote extraction blocked by the schema defect
+      (3 tasks failed once, LLM_INVALID_REQUEST, operator notified, no retries); all sends simulator
+C2-07 reconciliation: 24/24 billed calls equal tokens and cost; no prompt or response stored in the gateway spend log
+```
+**Defect for decision:** the QuoteExtraction schema is too complex for native structured output (both runtimes). Fix = a skill contract change (approval needed).
+
 ## Models: Haiku 5.5 + Sonnet 5.5 only, Opus 5.5 removed (user decision): 04-Dec-2026
 `fast-model` → `claude-haiku-5-5`; `standard-model` and `reasoning-model` → `claude-sonnet-5-5`. Opus is removed from the gateway `.env`, `.env.example`, harness, mock upstream, the app's price table and the frontend mock data. Unknown models are now priced at the Sonnet rate (the most expensive model in use). **0 tokens.**
 ```
