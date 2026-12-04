@@ -1,0 +1,34 @@
+# Missing requirements (gap analysis)
+
+_Review date: 04-Dec-2026. Only documented requirements are listed. Gaps that depend on external systems (live mailbox, CRM, ERP, OIDC, AV) are listed last as dependencies, not as development work. Defects found during the review are included because they break a documented requirement._
+
+| ID | Requirement reference | Business impact | Missing functionality | Responsible component | Priority | Dependencies | Recommended implementation | Acceptance criteria |
+|---|---|---|---|---|---|---|---|---|
+| M-01 | P-02 §5 "Notify owner when sla_due_at is missed"; P-01 §5.1, §9 (SLA breach → supervisor); WF-01 §2.4 SLAs | Late enquiries and approvals are not flagged; the KPI "time to quote pack p95 < 4 business hours" (AG-02 §13) cannot be measured | `tasks.sla_due_at` is never set or checked | `platform/runtime.py` (set on enqueue from a policy table), JOB-05 (check), notifications | P1 | Plant calendar (Mon–Sat, IST, exists in `timeutil`) | Policy `sla` with WF-01 §2.4 defaults per capability/step; JOB-05 also notifies owner, then supervisor role, with dedupe key | Enquiry not structured 15 min after receipt → owner notified once; approval pending 4 business hours → approver + supervisor notified; SLA shown on approval inbox (P-05 §6) |
+| M-02 | PRC.REMIND_SUPPLIER L2/L3 (AG-04 §5), PR-BR-07, AG-04 §7.3 "reminders" | Suppliers are chased by hand outside the system: unaudited, can break thread rules | Drafts exist only in `tasks.output`; no storage, edit or send | `procurement/capabilities.py`, new `procurement.supplier_followups`, execution service, RFQ detail UI | P1 | OQ-10 (does a reminder need approval?) | Persist drafts; `POST …/send` via `execution.execute_send` in the RFQ thread (`in_reply_to` = RFQ message); key `RFQ_REM|rfq|supplier|n` | One reminder email per supplier per send, in the RFQ thread; retry sends nothing new; audit has body hash |
+| M-03 | WF-04 step 5 (P-07 §5), PRC.DELAY_MANAGE L1/L2 | Supplier is not formally asked to recover a delay | Follow-up draft stored in `delay_records.followup_draft` but no send | Same as M-02 (kind `delay_followup`), delay detail UI | P1 | OQ-10 / OQ-16 style decision | Same send path; approval per decision | UAT-PR-07 extended: delay → draft → approved send → one email in PO thread |
+| M-04 | PR-FR-01, `order.confirmed` contract (P-03 §5), OQ-12 | When a customer confirms an order, the event handler can fail, leaving demand "provisional" and PO selection blocked | **Defect:** `agents/subscriptions.py:42` uses `pr.id` from the previous loop (unbound when no PR matched; wrong PR link when several did) | `agents/subscriptions.py` | P1 | — | Use the requirement's own PR reference (or look it up), notify per PR | Test: `order.confirmed` with requirement and no PR → no error; with two PRs → two correct links |
+| M-05 | P-02 §10 Daily Activity Summary (six sections), §16 DoD "Daily summary job runs" | Pending work, failures and SLA risk are not visible daily per agent; AG-04 has no evening summary | JOB-08 enqueues only `SALES.REPORT_PIPELINE`; neither agent produces the six sections | One shared deterministic builder in `platform/` used by `SALES.REPORT_PIPELINE`/`PRC.REPORT_DAILY`, stored as an artifact (`out-…` daily summary) | P2 | — | SQL over tasks, approvals, notifications, workflows per agent; JOB-08 enqueues both agents | Artifact per agent per day with completed, pending (+ oldest, SLA risk), failed (+ reasons), open P1/P2 alerts, open recommendations, KPIs; visible under Reports |
+| M-06 | OUT-SA-09 Customer order summary; OUT-SA-11 Sales performance (conversion, **cycle time**) | Sales Head cannot see confirmed orders or quote cycle time | Report kinds missing | `agents/sales/reports.py`, `GET /sales/reports/{kind}` | P2 | — | `order_summary` (won opportunities with sales order ref, value, date); add cycle time (enquiry received → sent, sent → won) to pipeline totals | Both appear in Sales → Reports with CSV export |
+| M-07 | P-05 §7 D-AGT: status healthy/degraded/down, failed (24 h), last exception link | Operators cannot see at a glance that an agent is failing (P-05 §10.5 "failure visible within 1 minute") | `/agents` returns all-time counts only | `api/platform.py:170-186`, Agent monitor UI | P2 | — | Compute status from last 24 h failures / dead letters / paused flag; include last `agent.exception` event | Induced failure visible as "degraded" within 1 minute |
+| M-08 | WF-04 step 3 "remaining cover days" (P-07 §5) | Delay pack omits how long stock lasts | Not computed (no AG-03 call) | `PRC.DELAY_MANAGE` | P3 | AG-03 (stub can compute from stock projection) | Ask AG-03 stub for cover days; if unavailable, list as `missing_fields` | Delay pack shows cover days or an explicit gap |
+| M-09 | P-04 §8 audit readable by Finance | Finance cannot verify approvals it is accountable for | Permission missing | `core/security.py` | P2 | — | Add `finance` to `audit.read` | Finance user opens audit log |
+| M-10 | Dashboard data feeds D-SAL, D-PRC (P-05 §3–4: as-of time on each widget) | KPI cards undercount above 50/100 records | No aggregate endpoints | `GET /sales/summary`, `GET /procurement/summary` | P2 | — | SQL counts with `as_of` | Counts match `SELECT count(*)` with 500 seeded rows |
+| M-11 | SA-FR-05 / SA-BR-08 multi-line RFQs in attachments | RFQ PDFs/Excel from customers are retyped | Sales attachments stored, not parsed | Reuse `platform/documents.py` (already used by AG-04) | P2 | — | Feed attachment text to SKL-SA-02 with the same grounding | Golden RFQ PDF with 3 lines → 3 enquiry lines |
+| M-12 | Test coverage for documented UATs | Unproven controls | No automated tests for UAT-SA-04 (AP-DISC), SA-BR-04 credit hold, AP-DEL-COMMIT, UAT-PR-05 unapproved supplier selection, FX (PR-BR-05), follow-up send, approval expiry/delegation, scheduler jobs | `tests/` | P1 | — | Add to `tests/test_failure_paths.py` and a new `tests/test_jobs.py` | Each UAT ID has a passing test listed in the RTM |
+
+## Dependencies (not development gaps)
+
+| Requirement | Blocking item | Owner |
+|---|---|---|
+| Live mailbox (INT-MAIL) | DP-03 / OQ-04 — and which provider (Gmail or Microsoft 365/Graph) | IT |
+| CRM sync (INT-CRM), ERP purchase write (INT-ERP-PURCH, PR-FR-26) | DP-01, DP-02 | IT, ERP owner |
+| SSO/MFA (INT-IDP) | DP-04 | IT |
+| Antivirus on attachments | DP-16 | IT security |
+| Approval matrix sign-off | DP-06 / OQ-01 | Finance, management |
+| Official templates and letterhead | OQ-02 / DP-13 | Sales Head, Purchase Manager, Legal |
+| Live Claude evaluation and red-team | OQ-18/19, spend approval | Management, IT |
+
+## Documented requirements intentionally not built (scope decision, not gaps)
+
+Master Agent chat and natural-language queries (P-05 §5; AG-00 out of scope), WF-03, WF-05, Marketing handover (SA-FR-03), external portals (P-06, Phase 6).
