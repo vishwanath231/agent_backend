@@ -10,14 +10,14 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.agents.sales import reports, service
+from app.agents.sales import followups, reports, service
 from app.api.deps import can, check_if_match, idempotent, page, require, row, rows
-from app.core.errors import Conflict, Forbidden, Invalid, NotFound
+from app.core.errors import Conflict, Forbidden, Invalid, NotFound, ToolError
 from app.core.money import D
 from app.db import get_db
 from app.models.platform import MailMessage, User, Workflow
 from app.models.sales import Customer, CustomerContact, Enquiry, EnquiryLine, Followup, Opportunity, Quotation
-from app.platform import artifacts, audit, execution, mail, workflow
+from app.platform import artifacts, audit, workflow
 from app.platform.runtime import PRIORITY, enqueue
 
 router = APIRouter(prefix="/api/v1/sales", tags=["sales"])
@@ -348,30 +348,73 @@ def list_followups(user: User = Depends(require("sales.read")), db: Session = De
     return {"items": out, "total": len(out)}
 
 
-class FollowupSend(BaseModel):
+class FollowupDraftIn(BaseModel):
     subject: str
     body: str
 
 
-@router.post("/followups/{fid}/send")
-def send_followup(fid: str, body: FollowupSend, user: User = Depends(require("sales.write")), db: Session = Depends(get_db)):
-    """API-22: the salesperson's send is the human approval for a follow-up (OQ-16); sent via execution service in thread."""
+def _followup(db: Session, user: User, fid: str) -> Followup:
     f = db.get(Followup, fid)
     if f is None or not _visible(user, f.owner_user_id):
         raise NotFound("follow-up not found")
-    if f.status not in {"drafted", "scheduled"}:
-        raise Conflict(f"follow-up is {f.status}", code="ILLEGAL_TRANSITION")
-    q = db.get(Quotation, f.quotation_id)
-    enq = db.get(Enquiry, q.enquiry_id)
-    audit.record(db, user.id, "followup.send_authorised", "followup", f.id, {"subject": body.subject})
-    out = mail.OutboundMail(mailbox="sales", to=q.contact_email, subject=body.subject, body=body.body, thread_id=enq.thread_id,
-                            in_reply_to=q.sent_message_id)
-    res = execution.execute_send(db, action_type="FUP_SEND", approval_action=None, approval_id=None, artifact_id=f.id,
-                                 artifact_version=f.quotation_version, execution_key=f"FUP_SEND|{f.id}|{q.contact_email}",
-                                 out=out, agent_id="AG-02", capability="SALES.FOLLOWUP_DRAFT", actor=user.id)
-    f.status = "sent"
+    return f
+
+
+def _followup_view(db: Session, f: Followup) -> dict:
+    return {**row(f), "content_hash": followups.followup_hash(db, f), "to": followups.followup_payload(db, f)["to"]}
+
+
+@router.get("/followups/{fid}")
+def get_followup(fid: str, user: User = Depends(require("sales.read")), db: Session = Depends(get_db)):
+    return _followup_view(db, _followup(db, user, fid))
+
+
+@router.put("/followups/{fid}/draft")
+def edit_followup(fid: str, body: FollowupDraftIn, request: Request, user: User = Depends(require("sales.write")),
+                  db: Session = Depends(get_db)):
+    """Edit subject/body (recipient is fixed to the quotation contact). A change is a new content version and
+    invalidates any approval of the previous text (S-2)."""
+    f = _followup(db, user, fid)
+    check_if_match(request, f.row_version)
+    followups.edit(db, f, body.subject, body.body, user)
     db.commit()
-    return {"followup_id": f.id, "execution_id": res.execution.id, "duplicate": res.duplicate}
+    return _followup_view(db, f)
+
+
+@router.post("/followups/{fid}/request-approval", status_code=201)
+def request_followup_approval(fid: str, user: User = Depends(require("sales.write")), db: Session = Depends(get_db)):
+    """Open AP-FUP-SEND for the exact current message (snapshot + SHA-256). Decide it via /approvals/{id}/decision."""
+    f = _followup(db, user, fid)
+    apr = followups.request_approval(db, f, user)
+    db.commit()
+    return {"followup_id": f.id, "approval_id": apr.id, "content_version": f.content_version,
+            "artifact_hash": apr.artifact_hash, "required_roles": apr.required_roles, "expires_at": apr.expires_at}
+
+
+class FollowupSendIn(BaseModel):
+    artifact_hash: str | None = None  # hash of the message the user saw; refused if the stored message differs
+
+
+@router.post("/followups/{fid}/send")
+def send_followup(fid: str, body: FollowupSendIn | None = None, user: User = Depends(require("sales.write")),
+                  db: Session = Depends(get_db)):
+    """API-22: send an APPROVED follow-up via the execution service, in the customer thread. The message is the
+    approved, stored one; there is no way to pass other text or another recipient here (S-2, F-01)."""
+    f = _followup(db, user, fid)
+    try:
+        res = followups.send(db, f, user, expected_hash=body.artifact_hash if body else None)
+    except ToolError:
+        db.commit()  # keep the failed execution, its audit entry and the owner's notification; then report the error
+        raise
+    db.commit()
+    return {"followup_id": f.id, "execution_id": res.execution.id, "duplicate": res.duplicate, "status": f.status,
+            "approval_id": f.approval_id}
+
+
+@router.get("/followups/{fid}/authorisation")
+def followup_authorisation(fid: str, user: User = Depends(require("sales.read")), db: Session = Depends(get_db)):
+    """Authorisation record: approver, role, time, exact message, version, approval, send result, trace (P-04 §8)."""
+    return followups.authorisation_record(db, _followup(db, user, fid))
 
 
 @router.get("/reports/{kind}")

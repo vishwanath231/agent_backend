@@ -260,12 +260,11 @@ def set_stage(db: Session, opp: Opportunity, stage: str, actor: str, *, lost_rea
 
 
 def _cancel_followups(db: Session, q: Quotation | None) -> None:
-    from app.models.sales import Followup
+    from app.agents.sales import followups
 
     if q is None:
         return
-    for f in db.execute(select(Followup).where(Followup.quotation_id == q.id, Followup.status.in_(["scheduled", "drafted"]))).scalars():
-        f.status = "cancelled"
+    followups.close_unsent(db, q.id, "cancelled", "AG-02", f"quotation {q.status}")
 
 
 def item_desc(db: Session, item_id: str | None, fallback: str) -> str:

@@ -102,7 +102,10 @@ def band_for(db: Session, amount: Decimal | None) -> str:
     return "B3"
 
 
-def required_roles(db: Session, action: str, band: str) -> list[list[str]]:
+def required_roles(db: Session, action: str, band: str | None) -> list[list[str]]:
+    rule = policies.communication_rule(db, action)
+    if rule is not None:  # communication approval: no amount band (implementation doc §19.11)
+        return rule["roles"]
     matrix = policies.get(db, "approval_matrix")
     if action not in matrix or band not in matrix[action]:
         raise Invalid(f"no approver configured for {action} {band}", code="NO_APPROVER_FOR_BAND")
@@ -135,7 +138,7 @@ def create(
         old.status = "cancelled"
         old.decisions = [*old.decisions, {"decision": "cancelled", "by": "system", "reason": "superseded",
                                           "at": now().isoformat()}]
-    band = band_override or band_for(db, amount)
+    band = None if policies.communication_rule(db, action) is not None else (band_override or band_for(db, amount))
     roles = required_roles(db, action, band)
     days = int(policies.get(db, "approval_expiry_days")["days"])
     expires = now() + timedelta(days=days)
@@ -159,7 +162,7 @@ def create(
     events.publish(db, "approval.pending", requested_by, dedupe_key=apr.id, entity=("approval", apr.id, None),
                    workflow_id=workflow_id, data={"action": action, "artifact_id": artifact_id, "band": band})
     for role in roles[0]:
-        notifications.notify(db, role=role, kind="approval_pending", title=f"{action} {artifact_id} ({band}) awaiting approval",
+        notifications.notify(db, role=role, kind="approval_pending", title=f"{action} {artifact_id} ({band or 'communication'}) awaiting approval",
                              link=f"/approvals/{apr.id}", dedupe_key=f"apr|{apr.id}|0|{role}")
     return apr
 
@@ -172,6 +175,26 @@ def _user_can_act(db: Session, user: User, roles: list[str]) -> tuple[bool, str 
         if set(u.roles) & set(roles) and u.delegate_until and aware(u.delegate_until) > now():
             return True, u.id
     return False, None
+
+
+def can_decide(db: Session, user: User, apr: Approval) -> bool:
+    """Same rule as decide() (without the hash check): used by the inbox to show only actionable approvals."""
+    if apr.status != "pending" or apr.stage >= len(apr.required_roles):
+        return False
+    is_requester = user.id in {apr.requested_by, apr.requested_for_user}
+    right = policies.requester_may_approve(db, apr.action)
+    if is_requester and not right:
+        return False
+    if any(d.get("by") == user.id and d.get("decision") == "approve" for d in apr.decisions):
+        return False
+    ok, _ = _user_can_act(db, user, apr.required_roles[apr.stage])
+    return ok or (is_requester and right)
+
+
+def _acting_roles(db: Session, user: User, delegator: str | None, stage_roles: list[str]) -> list[str]:
+    """The band role(s) the decision is made under: the approver's own, or the delegating user's."""
+    holder = db.get(User, delegator) if delegator else user
+    return sorted(set(holder.roles if holder else []) & set(stage_roles))
 
 
 def current_hash(db: Session, apr: Approval) -> tuple[int, str]:
@@ -207,10 +230,19 @@ def decide(db: Session, approval_id: str, user: User, decision: str, reason: str
         raise Conflict(f"approval is {apr.status}", code="APPROVAL_NOT_PENDING")
     if decision != "approve" and not (reason or "").strip():
         raise Invalid("reason is required to reject or request changes", code="REASON_REQUIRED")
-    if user.id == apr.requested_by or user.id == apr.requested_for_user:
+    # P-04 §5.2: no self-approval, except where the matrix row explicitly lets the requester approve (requester_may_approve).
+    # Then the requester (or the person the request was made for) may approve even without the band role; nobody
+    # else gains anything from the flag.
+    is_requester = user.id == apr.requested_by or user.id == apr.requested_for_user
+    requester_right = policies.requester_may_approve(db, apr.action)
+    if is_requester and not requester_right:
         raise Forbidden("self-approval is not allowed (P-04)", code="SELF_APPROVAL")
     stage_roles = apr.required_roles[apr.stage]
     allowed, delegator = _user_can_act(db, user, stage_roles)
+    if allowed:
+        basis, acting_roles = ("delegation" if delegator else "role"), _acting_roles(db, user, delegator, stage_roles)
+    elif is_requester and requester_right:
+        allowed, basis, acting_roles = True, "requester", sorted(user.roles)
     if not allowed:
         raise Forbidden(f"requires one of {stage_roles}", code="NOT_APPROVER")
     if any(d.get("by") == user.id and d.get("decision") == "approve" for d in apr.decisions):
@@ -221,7 +253,8 @@ def decide(db: Session, approval_id: str, user: User, decision: str, reason: str
         raise Conflict("artifact changed since approval was requested; re-approval required",
                        code="ARTIFACT_CHANGED", extra={"approval_hash": apr.artifact_hash, "current_hash": live_hash})
     rec = {"decision": decision, "by": user.id, "on_behalf_of": delegator, "reason": reason, "at": now().isoformat(),
-           "stage": apr.stage, "ip": ip, "auth_method": auth_method, "artifact_hash": artifact_hash}
+           "stage": apr.stage, "ip": ip, "auth_method": auth_method, "artifact_hash": artifact_hash,
+           "roles": acting_roles, "basis": basis, "requester_approval": is_requester}
     apr.decisions = [*apr.decisions, rec]
     if decision == "approve" and apr.stage + 1 < len(apr.required_roles):
         apr.stage += 1
@@ -235,7 +268,8 @@ def decide(db: Session, approval_id: str, user: User, decision: str, reason: str
     apr.updated_by = user.id
     audit.record(db, user.id, f"approval.{decision}", "approval", apr.id,
                  {"action": apr.action, "artifact": f"{apr.artifact_type}:{apr.artifact_id}@v{apr.artifact_version}",
-                  "hash": apr.artifact_hash, "reason": reason, "on_behalf_of": delegator, "stage": rec["stage"]},
+                  "hash": apr.artifact_hash, "reason": reason, "on_behalf_of": delegator, "stage": rec["stage"],
+                  "roles": acting_roles, "basis": basis, "requester_approval": is_requester},
                  ip=ip)
     db.flush()
     if apr.status != "pending":

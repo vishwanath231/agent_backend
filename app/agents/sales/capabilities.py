@@ -8,7 +8,7 @@ from decimal import Decimal
 from sqlalchemy import func, select
 
 from app.agents import matching
-from app.agents.sales import extraction, service
+from app.agents.sales import extraction, followups, service  # noqa: F401 - followups registers AP-FUP-SEND hooks
 from app.core.errors import ToolError
 from app.core.money import D
 from app.core.timeutil import add_business_days, now, today_ist
@@ -101,8 +101,7 @@ def _handle_reply(ctx: Ctx, msg: MailMessage, q: Quotation, label: str, text: st
     db = ctx.db
     it, _ = extraction.intent(db, text, AG, ctx.task.id)
     msg.linked_entity_type, msg.linked_entity_id = "quotation", q.id
-    for f in db.execute(select(Followup).where(Followup.quotation_id == q.id, Followup.status.in_(["scheduled", "drafted"]))).scalars():
-        f.status = "skipped"  # customer replied; pending follow-ups are no longer needed
+    followups.close_unsent(db, q.id, "skipped", AG, "customer replied")  # pending follow-ups are no longer needed
     opp = db.execute(select(Opportunity).where(Opportunity.enquiry_id == q.enquiry_id)).scalar_one_or_none()
     nxt = []
     if it.intent == "negotiate" and opp and opp.stage == "quoted":

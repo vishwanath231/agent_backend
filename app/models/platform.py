@@ -301,7 +301,7 @@ class Approval(Base, Audited):
         CheckConstraint("status IN ('pending', 'approved', 'rejected', 'changes_requested', 'expired', 'cancelled')",
                         name="status"),  # 16.3.26
         CheckConstraint("action IN ('AP-QUO-SEND', 'AP-DISC', 'AP-DEL-COMMIT', 'AP-RFQ-SEND', 'AP-SUP-SELECT', "
-                        "'AP-PO-ISSUE', 'AP-FUP-SEND')", name="action"),  # 16.5 (+ follow-up send)
+                        "'AP-PO-ISSUE', 'AP-FUP-SEND', 'AP-SUP-FUP-SEND')", name="action"),  # 16.5 (+ follow-up sends, S-2/S-3)
         CheckConstraint("amount IS NULL OR amount >= 0", name="amount_non_negative"),
         CheckConstraint("length(artifact_hash) = 64", name="hash_length"),
         CheckConstraint("band IS NULL OR band IN ('B1', 'B2', 'B3')", name="band"),

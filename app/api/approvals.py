@@ -17,14 +17,11 @@ from app.platform import approvals, audit
 
 router = APIRouter(prefix="/api/v1/approvals", tags=["approvals"])
 
-SALES_ACTIONS = {"AP-QUO-SEND", "AP-DISC", "AP-DEL-COMMIT"}
+SALES_ACTIONS = {"AP-QUO-SEND", "AP-DISC", "AP-DEL-COMMIT", "AP-FUP-SEND"}
 
 
 def _actionable(db: Session, user: User, a: Approval) -> bool:
-    if a.status != "pending" or user.id in {a.requested_by, a.requested_for_user}:
-        return False
-    ok, _ = approvals._user_can_act(db, user, a.required_roles[a.stage])
-    return ok
+    return approvals.can_decide(db, user, a)
 
 
 def _view(db: Session, user: User, a: Approval, full: bool = False) -> dict:

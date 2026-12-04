@@ -63,8 +63,11 @@ def j_rfq_due() -> str:
     from app.platform import workflow
     from app.platform.runtime import PRIORITY, enqueue
 
+    from app.agents.procurement import supplier_followups
+
     n = 0
     with SessionLocal() as db:
+        closed = supplier_followups.reconcile(db)  # S-3: drop reminders/follow-ups that are no longer needed
         for r in db.execute(select(Rfq).where(Rfq.status == "open")).scalars():
             if r.due_date and r.due_date < today_ist():
                 workflow.signal(db, f"rfq.quotes_complete:{r.id}", {"reason": "due date passed"})
@@ -72,7 +75,7 @@ def j_rfq_due() -> str:
             else:
                 enqueue(db, "PRC.REMIND_SUPPLIER", {"rfq_id": r.id}, priority=PRIORITY["scheduled"], idempotency_key=f"rem|{r.id}|{today_ist()}")
         db.commit()
-    return f"{n} RFQ(s) closed for comparison"
+    return f"{n} RFQ(s) closed for comparison; {closed} supplier follow-up(s) no longer needed"
 
 
 def j_po_eta() -> str:

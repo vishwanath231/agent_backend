@@ -76,7 +76,7 @@ PERMISSIONS: dict[str, set[str]] = {
     "emergency_stop": {"agent_operator", "platform_admin", "management"},
     "policies.read": {"platform_admin", "agent_operator", "sales_head", "purchase_manager", "management", "finance", "auditor"},
     "policies.write": {"platform_admin"},
-    "audit.read": {"auditor", "platform_admin", "management"},
+    "audit.read": {"auditor", "platform_admin", "management", "finance"},  # P-04 §8: Management, Finance and IT
     "mail.simulate": {"platform_admin", "agent_operator", "sales_exec", "sales_head", "purchase_exec", "purchase_manager"},
 }
 

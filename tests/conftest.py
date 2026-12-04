@@ -136,8 +136,8 @@ class Session:
     def patch(self, url, json=None, headers=None):
         return self.tc.patch(url, json=json, headers=self._h(headers))
 
-    def put(self, url, json=None):
-        return self.tc.put(url, json=json, headers=self._h())
+    def put(self, url, json=None, headers=None):
+        return self.tc.put(url, json=json, headers=self._h(headers))
 
     def delete(self, url):
         return self.tc.delete(url, headers=self._h())

@@ -363,3 +363,54 @@ class DelayRecord(Base, Audited):
     affected: Mapped[dict] = mapped_column(default=dict)
     followup_draft: Mapped[str | None] = mapped_column(Text)
     workflow_id: Mapped[str | None] = mapped_column(String(40))
+
+
+ACTIVE_SFU_SQL = "'drafted', 'pending_approval', 'approved', 'changes_requested', 'rejected', 'failed'"
+
+
+class SupplierFollowup(Base, Audited):
+    """S-3 (review findings F-02, M-02, M-03): a supplier RFQ reminder (PR-BR-07, same RFQ thread) or a WF-04 delay
+    follow-up (same PO thread). The agent drafts it; it is sent only through the execution service after an
+    AP-SUP-FUP-SEND approval bound to this exact message (recipient, subject, body, attachments, content version).
+
+    Reuse check: sales.followups is tied to a quotation (NOT NULL FK), rfq_suppliers holds the RFQ email itself, and
+    delay_records.followup_draft is bare text; none can carry a versioned, approval-bound message per send."""
+
+    __tablename__ = "supplier_followups"
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)  # SFU-2026-0001
+    kind: Mapped[str] = mapped_column(String(20))  # rfq_reminder | delay_followup
+    supplier_id: Mapped[str] = mapped_column(ForeignKey("master_data.suppliers.id"), index=True)
+    rfq_id: Mapped[str | None] = mapped_column(ForeignKey("procurement.rfqs.id"), index=True)
+    po_id: Mapped[str | None] = mapped_column(ForeignKey("procurement.purchase_orders.id"), index=True)
+    delay_id: Mapped[str | None] = mapped_column(ForeignKey("procurement.delay_records.id"), index=True)
+    sequence: Mapped[int] = mapped_column(Integer, default=1)  # reminder number for this RFQ supplier
+    subject: Mapped[str] = mapped_column(String(500))
+    body: Mapped[str] = mapped_column(Text)
+    attachments: Mapped[list] = mapped_column(default=list)  # [{filename, artifact_id}] (none drafted today)
+    thread_id: Mapped[str | None] = mapped_column(String(40))
+    in_reply_to: Mapped[str | None] = mapped_column(String(250))
+    content_version: Mapped[int] = mapped_column(Integer, default=1)
+    # drafted|pending_approval|approved|changes_requested|rejected|sent|failed|cancelled
+    status: Mapped[str] = mapped_column(String(20), default="drafted")
+    approval_id: Mapped[str | None] = mapped_column(ForeignKey("governance.approvals.id"), index=True)
+    execution_id: Mapped[str | None] = mapped_column(ForeignKey("integration.executions.id"), index=True)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    dedupe_key: Mapped[str] = mapped_column(String(200), unique=True)
+    trace_id: Mapped[str | None] = mapped_column(String(40), index=True)
+    __table_args__ = (
+        Index(None, "status"),
+        CheckConstraint("kind IN ('rfq_reminder', 'delay_followup')", name="kind_valid"),
+        CheckConstraint("status IN ('drafted', 'pending_approval', 'approved', 'changes_requested', 'rejected', 'sent', "
+                        "'failed', 'cancelled')", name="status_valid"),
+        CheckConstraint("(kind = 'rfq_reminder' AND rfq_id IS NOT NULL) OR "
+                        "(kind = 'delay_followup' AND po_id IS NOT NULL AND delay_id IS NOT NULL)", name="target_present"),
+        CheckConstraint("content_version >= 1", name="content_version_positive"),
+        CheckConstraint("sequence >= 1", name="sequence_positive"),
+        CheckConstraint("status <> 'sent' OR (execution_id IS NOT NULL AND sent_at IS NOT NULL)", name="sent_has_execution"),
+        # 2.3: one ACTIVE follow-up per business reference, not per supplier: a supplier with several RFQs / POs gets
+        # one open reminder per RFQ and one open follow-up per delay record. Sent/cancelled rows do not count.
+        Index("uq_supplier_followups_open_reminder", "rfq_id", "supplier_id", unique=True,
+              postgresql_where=text(f"kind = 'rfq_reminder' AND status IN ({ACTIVE_SFU_SQL})")),
+        Index("uq_supplier_followups_open_delay", "delay_id", unique=True,
+              postgresql_where=text(f"kind = 'delay_followup' AND status IN ({ACTIVE_SFU_SQL})")),
+    )

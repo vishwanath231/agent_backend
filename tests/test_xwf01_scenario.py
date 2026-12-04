@@ -191,6 +191,20 @@ def test_chapter13_end_to_end(login):
     outbound = pe.get("/api/v1/mail/messages?mailbox=purchase&direction=out").json()["items"]
     assert outbound  # RFQs and the PO were sent ...
     assert not [m for m in outbound if "recovered" in pe.get(f"/api/v1/mail/messages/{m['id']}").json()["body_text"]]  # ... the delay follow-up was not
+    # S-3 / WF-04 step 5: the follow-up is a stored message awaiting AP-SUP-FUP-SEND; after approval it goes once, in the PO thread
+    sfus = pm.get(f"/api/v1/procurement/supplier-followups?po_id={po['id']}").json()["items"]
+    assert len(sfus) == 1
+    sf = sfus[0]
+    assert sf["kind"] == "delay_followup" and sf["status"] == "pending_approval" and sf["delay_id"] == dl[0]["id"]
+    assert sf["to"] == "sales@nilgirialloys.example" and sf["body"] == dl[0]["followup_draft"]
+    assert sf["thread_id"] == po["thread_id"] and sf["in_reply_to"] == po["sent_message_id"]
+    assert pm.post(f"/api/v1/procurement/supplier-followups/{sf['id']}/send", json={}).status_code == 409
+    decide(pm, sf["approval_id"])
+    r = pm.post(f"/api/v1/procurement/supplier-followups/{sf['id']}/send", json={"artifact_hash": sf["content_hash"]})
+    assert r.status_code == 200 and r.json()["status"] == "sent", r.text
+    sent = [pe.get(f"/api/v1/mail/messages/{m['id']}").json() for m in pe.get("/api/v1/mail/messages?mailbox=purchase&direction=out").json()["items"]]
+    fu = [m for m in sent if m["subject"] == sf["subject"] and m["body_text"] == sf["body"]]
+    assert len(fu) == 1 and fu[0]["thread_id"] == po["thread_id"] and fu[0]["to_addrs"] == ["sales@nilgirialloys.example"]
 
     # --- runtime skills: every skill-backed step ran inside its skill, was traced, and succeeded
     ex = op.get("/api/v1/skills/executions?limit=500").json()["items"]

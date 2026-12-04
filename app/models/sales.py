@@ -189,9 +189,14 @@ class Followup(Base, Audited):
     quotation_version: Mapped[int] = mapped_column(Integer)
     due_date: Mapped[date] = mapped_column(Date)
     kind: Mapped[str] = mapped_column(String(10))  # T+3 | T+7
-    status: Mapped[str] = mapped_column(String(20), default="scheduled")  # scheduled|drafted|pending_approval|sent|cancelled|skipped
+    # scheduled|drafted|pending_approval|approved|changes_requested|rejected|sent|failed|cancelled|skipped
+    status: Mapped[str] = mapped_column(String(20), default="scheduled")
     draft_subject: Mapped[str | None] = mapped_column(String(500))
     draft_body: Mapped[str | None] = mapped_column(Text)
+    # S-2 / F-01: version of the message content; every edit of subject/body bumps it, so an approval of an older
+    # version can never send newer text (the approval is bound to this version and to the SHA-256 of the message).
+    content_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     owner_user_id: Mapped[str | None] = mapped_column(String(40))
     approval_id: Mapped[str | None] = mapped_column(String(40))
-    __table_args__ = (UniqueConstraint("quotation_id", "quotation_version", "kind"),)
+    __table_args__ = (UniqueConstraint("quotation_id", "quotation_version", "kind"),
+                      CheckConstraint("content_version >= 1", name="content_version_positive"))

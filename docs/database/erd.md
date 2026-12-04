@@ -106,11 +106,11 @@ erDiagram
   master_data__items ||--o{ sales__enquiry_lines : "item_id"
   sales__enquiries ||--o{ sales__opportunities : "enquiry_id"
   master_data__customers ||--o{ sales__opportunities : "customer_id"
-  sales__enquiries ||--o{ sales__quotations : "enquiry_id"
   master_data__customers ||--o{ sales__quotations : "customer_id"
+  sales__enquiries ||--o{ sales__quotations : "enquiry_id"
   sales__quotations ||--o{ sales__followups : "quotation_id"
-  sales__quotations ||--o{ sales__quotation_lines : "quotation_id"
   master_data__items ||--o{ sales__quotation_lines : "item_id"
+  sales__quotations ||--o{ sales__quotation_lines : "quotation_id"
 ```
 
 ## Procurement flow and its references
@@ -226,6 +226,15 @@ erDiagram
     varchar po_id FK
     varchar item_id FK
   }
+  procurement__supplier_followups {
+    varchar id PK
+    varchar supplier_id FK
+    varchar rfq_id FK
+    varchar po_id FK
+    varchar delay_id FK
+    varchar approval_id FK
+    varchar execution_id FK
+  }
   master_data__items ||--o{ master_data__bom_lines : "parent_item_id"
   master_data__items ||--o{ master_data__bom_lines : "component_item_id"
   master_data__items ||--o{ master_data__material_shortages : "item_id"
@@ -264,6 +273,10 @@ erDiagram
   procurement__purchase_orders ||--o{ procurement__po_confirmations : "po_id"
   procurement__purchase_orders ||--o{ procurement__po_lines : "po_id"
   master_data__items ||--o{ procurement__po_lines : "item_id"
+  procurement__delay_records ||--o{ procurement__supplier_followups : "delay_id"
+  master_data__suppliers ||--o{ procurement__supplier_followups : "supplier_id"
+  procurement__purchase_orders ||--o{ procurement__supplier_followups : "po_id"
+  procurement__rfqs ||--o{ procurement__supplier_followups : "rfq_id"
 ```
 
 ## Governance, integration, runtime and audit
