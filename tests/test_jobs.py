@@ -51,6 +51,11 @@ def test_job02_follow_up_drafts_are_idempotent_and_never_sent(login):
     with SessionLocal() as db:
         assert db.execute(select(func.count()).select_from(Task).where(Task.capability == "SALES.FOLLOWUP_DRAFT")).scalar() == 1
     assert len(_out(sh)) == 1  # drafts wait for AP-FUP-SEND (S-2); the job sends nothing
+    with SessionLocal() as db:  # the notification opens the exact draft (console resolver /sales/followups/:id)
+        from app.models.sales import Followup
+        fid = db.execute(select(Followup.id).where(Followup.status == "drafted")).scalar_one()  # T+3; T+7 still scheduled
+        links = [n.link for n in db.execute(select(Notification).where(Notification.kind == "followup_due")).scalars()]
+    assert links == [f"/sales/followups/{fid}"]
 
 
 def test_job10_expired_quotation_takes_its_pending_approval_with_it(login):

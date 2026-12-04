@@ -2,6 +2,37 @@
 
 Only results that were actually executed are recorded here.
 
+## Stage 2 verification + Stage 3 frontend consolidation: 04-Dec-2026, branch `feat/stage3-ui-consolidation`
+Test DB `manufacturing_agents_test`, `LLM_MODE=mock`, `MAIL_MODE=simulator`, `ALLOW_EXTERNAL_SEND=false`. No real email was sent and no tokens were spent.
+```
+ruff check app tests                    → All checks passed
+skills check                            → 0 error(s)
+full suite  pytest -q                   → 302 passed, 19 skipped, 0 failed (1194 s; includes the JOB-02 link assertion)
+  19 skipped = gateway harness (17, LITELLM_TEST_BASE_URL not set) + paid live smoke (2, needs spend approval), as before
+new: tests/test_stage2_gaps.py (UAT-SA-03, UAT-PR-01 350 kg, UAT-PR-03 tax line), tests/test_jobs.py (JOB-02/04/06/07/10/11/13),
+     test_daily_summary (P1/P2 unavailable, SLA breaches and high-severity events separate)
+OpenAPI from the app vs agent-frontend src/api/generated/openapi.json → identical (114 paths, same schemas); no regeneration needed
+```
+Dev database `manufacturing_agents` (local, `APP_ENV=development`), read-only checks only:
+```
+python -m app.migrate current / check   → 0016_sla_tracking (head); no new upgrade operations
+scripts/verify_database.py              → 16/16 passed (57 tables, audit chain 69 rows intact, 11 policies)
+policies: send_window.enforce = false; sla = WF-01 §2.4 segments only
+running API (started 10:03 by the user) → /healthz ok, /readyz ready; console :5173 proxies /api
+```
+**Not restarted:** the running API predates commit 323c9cb and the JOB-02 link change, so it still serves the old daily-summary
+shape. The dev `.env` has `MAIL_MODE=outlook`, `ALLOW_EXTERNAL_SEND=true`, `LLM_MODE=gateway`. A process started from it could
+send real mail and spend tokens, so restarting it is left to the user.
+
+agent-frontend (MSW mock mode): lint, typecheck clean; unit 10 files / 91 passed; build; verify:dist OK. Playwright mock: 98 passed,
+14 skipped (screenshots, need `SCREENSHOTS=1`), 0 failed. That covers Chapter 13 (8), axe (41: login + 40 screens, views and tabs),
+navigation (23: role sidebars, 11 redirects, a redirect not bypassing a guard, deep links, resolvers, unknown-record error), follow-ups,
+SLA, send window, policies and daily summaries. Visual review at 1280×800, 1366×768, 1440×900 and 1920×1080 on 16 screens: no
+horizontal overflow. It found and fixed breadcrumb overlap at 1280 px and record ids wrapping.
+
+**Not tested:** business-owner UAT (all PENDING); real external sending (not authorised); the console against the live API with the
+new code (needs the API restart above).
+
 ## Stage 2 (S-5, SLA, dashboards, daily summaries, send window, UAT controls): 04-Dec-2026, branch `feat/stage2-operations`
 Test DB `manufacturing_agents_test`, `LLM_MODE=mock`, `MAIL_MODE=simulator`, `ALLOW_EXTERNAL_SEND=false`. No real email was sent and no tokens were spent.
 ```

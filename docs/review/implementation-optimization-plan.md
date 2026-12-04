@@ -136,3 +136,39 @@ That is **≈ 41.5 dd remaining**, or about 48 dd overall including the ≈ 6.75
 That is **≈ 29.25 dd remaining**, down from 41.5. Overall it is ≈ 49.5 dd: 6.75 for Stage 1, 13.5 for Stage 2 so far, and 29.25 remaining. The increase of ≈ 1.5 dd over the previous 48 comes from SLA UI and the send-window work.
 
 Business-owner UAT effort is not in these figures. It is the owners' time, not developer time.
+
+## Stage 2 reconciliation and Stage 3 result (04-Dec-2026)
+
+Branch `feat/stage3-ui-consolidation` in both repositories. Not merged or pushed.
+
+**What the remaining 8.25 dd of Stage 2 actually is.** Business-owner UAT is not developer effort, so it does not count
+toward the total. Non-blocking UAT does not block development.
+
+| Category | Items | dd | Status / note |
+|---|---|---|---|
+| Mandatory, not implemented | 2.2 SQL paging of lists (3); 2.4 order summary + performance reports, OUT-SA-09 (1); 2.5 agent health on `/agents` (1); 2.9 sales RFQ attachment parsing, SA-BR-08 (2) | 7 | Not started. 2.2 matters at volume. Until it is done, the console says when a list is capped and computes no totals from a capped list (dashboards use the summary endpoints) |
+| Implemented, untested | Scheduler jobs JOB-02/04/06/07/10/11/13 | 0 | Done: `tests/test_jobs.py` |
+| Partially verified → verified | UAT-SA-03 history; UAT-PR-01 350 kg; UAT-PR-03 Excel tax line | 0 | Automated (`tests/test_stage2_gaps.py`). UAT-PR-03 found a fixture-extractor defect, now fixed |
+| Implemented in this pass | 2.6 JOB-10 expiry consistency | 0.5 (done) | Pending approvals now expire with the quotation |
+| Pending business decision | 2.7 reminder cadence (S-4); Finance/Management financial-policy rights (A-S5-1, still PROPOSED); send-window enforcement (S-8, off); P1–P4 alert classification (A-S2-SUM-1, reported unavailable) | 0.5 | 2.7 waits for S-4. The others need no code until decided |
+| Pending live integration | Real Outlook send (needs explicit authorisation of recipient and message); LiteLLM gateway harness (17 skipped tests); paid live smoke (2 skipped) | — | Kept PENDING. Simulator mode only |
+| Formal UAT | Owner sign-off on every UAT row (Sales Head, Purchase Manager, IT) | owners' time | All PENDING; none marked approved |
+| Optional | 2.8 `/procurement/items` alias (0.25) | 0.25 | Duplicate endpoint, harmless |
+| Out of scope | UAT-SA-08 Master Agent figure (AG-00) | 0 | Reported unavailable (OQ-23, ADR-003) |
+| Incorrect estimates | Stage 2 follow-ups 1.5 → ≈ 1; JOB-10 0.5 as planned; Stage 3 12 (net of the carry-over) → ≈ 11 | −1.5 | |
+
+**Stage 3 (frontend consolidation): delivered ≈ 11 dd against 12.5 planned.** The details are in agent-frontend
+`docs/route-migration.md` and `docs/screen-coverage.md`.
+- The sidebar went from 29 items to 16 in production, plus the Mail simulator in development for admins and operators.
+- Screen routes went from 49 to 36. 21 redirects keep old links working with ids and parameters, and every screen ID is still reachable.
+- One backend change: the JOB-02 notification link now opens the follow-up (`/sales/followups/{id}`). No schema or API contract change.
+- Not done: replacing capability and approval-action codes in business headings with plain words (≈ 0.5). It moves to Stage 4.
+
+**Remaining effort ≈ 15.25 dd:**
+- Stage 2 mandatory: 7.
+- Stage 2 blocked on S-4: 0.5.
+- Stage 2 optional: 0.25.
+- Stage 3 carry-over: 0.5.
+- Stage 4: 7.
+
+That is down from 29.25. Overall the estimate is ≈ 48 dd: 6.75 for Stage 1, 15 for Stage 2 so far (13.5 + 0.5 for JOB-10 + ≈ 1 for the follow-ups), 11 for Stage 3, and 15.25 remaining. That is 1.5 dd under the previous 49.5, because the follow-ups took ≈ 0.5 less and Stage 3 ≈ 1 less than estimated. Owner UAT is extra and is the owners' time.
