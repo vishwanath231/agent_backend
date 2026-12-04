@@ -24,7 +24,8 @@ These are the source OQs that affect this build, with the default used so work c
 | OQ-26 | Cost variance → re-quote? | Not implemented | — | Finance |
 | OQ-27 / OQ-28 | Hosting; retention and backup | Local Docker only; minimal retention job | compose, JOB-13 | IT |
 | OQ-32 | Sales + Procurement instead of Master + Sales | Built Sales + Procurement as requested | — | Reviewer |
-| C2-D1 | Supplier-quote extraction schema (`QuoteExtraction`, SKL-PR-02) rejected live by Foundry: "Schema is too complex." | Options: flatten (recommended), split, or ask the provider; each is a skill contract change (major version) | — | User / Procurement owner |
+| C2-D1 | Supplier-quote extraction schema rejected live as too complex | **RESOLVED 04-Dec-2026:** model-facing QuoteExtractionLLM (0 optional / 0 nullable), SKL-PR-02 2.0.0, verified live (C2-R1) | — | — |
+| R-1 | Discounts and multi-item supplier quotations are not in the QuoteExtraction contract (a discount line is not captured) | Business decision: add a discount field and a line-items contract (new major version + comparison change) | — | Procurement owner |
 | C2-D5 | `agent-backend/.env` has `LLM_MODE=gateway` and an API runs on :8000 (not started by this work) | Confirm intended: real mail would spend tokens. No calls were made during C2 (agent keys USD 0.00) | — | User |
 | A-AG00-1 | The AG-00 BRD (`agents/AG-00-master-agent.md`) and the OUT-M-01…10 output definitions are not in this repository | The AG-00 design (`ag00-master-agent-design.md`) uses P-00/01/02/03/05/07/08/09/10/11 and marks the gaps ASSUMPTION | — | Business / architecture board |
 

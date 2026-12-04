@@ -262,15 +262,18 @@ def test_each_step_has_its_own_state_under_concurrency(gw, runtime):  # noqa: F8
 
 # ------------------------------------------------------------------ Phase 1 (langchain-langgraph-assessment.md §5)
 def _output_schemas():
-    from app.agents.procurement.extraction import EtaExtraction, QuoteExtraction, SupplierClassification
+    from app.agents.procurement.extraction import EtaExtraction, QuoteExtractionLLM, SupplierClassification
     from app.agents.sales.extraction import Classification, EnquiryExtraction, Intent
 
-    return [Classification, EnquiryExtraction, Intent, SupplierClassification, QuoteExtraction, EtaExtraction]
+    # the schemas the model actually receives (SKL-PR-02 v2 sends QuoteExtractionLLM, C2-D1)
+    return [Classification, EnquiryExtraction, Intent, SupplierClassification, QuoteExtractionLLM, EtaExtraction]
 
 
 def _sample(schema) -> dict:
     """A valid answer for each model-output schema, with numbers as strings (as the skills require)."""
     import typing
+
+    from pydantic import BaseModel
 
     from pydantic.fields import FieldInfo  # noqa: F401
 
@@ -279,10 +282,14 @@ def _sample(schema) -> dict:
         if not f.is_required():
             continue
         ann = f.annotation
-        if typing.get_origin(ann) is typing.Literal:
+        if isinstance(ann, type) and issubclass(ann, BaseModel):
+            out[name] = _sample(ann)
+        elif typing.get_origin(ann) is typing.Literal:
             out[name] = typing.get_args(ann)[0]
         elif ann is float:
             out[name] = 0.75
+        elif typing.get_origin(ann) is list:
+            out[name] = []
         else:
             out[name] = "x"
     if "lines" in schema.model_fields:

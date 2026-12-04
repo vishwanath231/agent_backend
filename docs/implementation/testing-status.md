@@ -2,6 +2,17 @@
 
 Only results that were actually executed are recorded here.
 
+## C2-D1 fixed (SKL-PR-02 2.0.0) + C2-R1 live revalidation: 04-Dec-2026
+**Live spend USD 0.125274** (stop 0.15, ceiling 0.25); the gateway and the app agree; keys revoked (401). Report: `c2r1-revalidation-report.md`.
+```
+root cause: QuoteExtraction = 45 optional / 28 nullable parameters (Claude structured-output limits 24 / 16) -> model-facing
+  QuoteExtractionLLM (0 / 0, all required, "" = not stated) + deterministic to_canonical(); canonical QuoteExtraction unchanged
+offline: test_quote_schema 10 passed; targeted 132/132 (sdk/langchain); harness 39+2s/39+2s; full backend 362/362 passed
+live: Chapter 13 sales + procurement exact through PO-2026-0412 + ETA (scores 93.81/63.73/80.00; landed 294/285/304);
+  multi-line PDF + Excel exact; SDK/LangChain parity; live read-only tool call (items_search -> ALU-HSG-120);
+  ETA delay mail, reply intent; guardrails at cost 0; rate limit handled
+```
+
 ## C2 live validation (approved): 04-Dec-2026, Foundry via the local gateway, synthetic data, test DB, mail simulator
 **Actual expenditure USD 0.0607674** (gateway spend log; the app ledger agrees per call). Stop at 1.00 and ceiling 2.00 never approached. Temporary keys revoked (now 401). Full report: `c2-live-validation-report.md`.
 ```

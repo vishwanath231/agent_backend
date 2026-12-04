@@ -23,8 +23,8 @@ GW = os.environ.get("C2_GATEWAY", "")
 KEY = os.environ.get("C2_KEY", "")
 APPROVED = os.environ.get("LITELLM_LIVE_SMOKE") == "I_APPROVE_SPEND"
 LIVE = bool(GW and KEY and APPROVED)
-STOP_USD = 1.00          # mandatory stop-and-review threshold
-LATE_MARGIN_USD = 0.05   # usage not yet reported (in-flight / delayed)
+STOP_USD = float(os.environ.get("C2_STOP_USD", "1.00"))         # mandatory stop-and-review threshold (C2 1.00, C2-R1 0.15)
+LATE_MARGIN_USD = float(os.environ.get("C2_LATE_MARGIN_USD", "0.05"))  # usage not yet reported (in-flight / delayed)
 USD_INR = 84.0
 EVIDENCE = Path(os.environ.get("C2_EVIDENCE", "c2-evidence.jsonl"))
 
