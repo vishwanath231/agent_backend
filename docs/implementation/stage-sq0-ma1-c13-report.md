@@ -13,8 +13,18 @@ Scope: the approvals of 04-Dec-2026 (A–G).
 | Process-environment overrides | **None.** No such variable in the Windows user or machine environment, the shell profiles, the VS Code terminal settings or this shell. The API's parent is a VS Code Git Bash terminal. |
 | Active tasks before the restart | **None in flight**: 19 completed, 1 completed_with_gaps, 1 waiting_approval (TSK-2026-0000015, untouched) |
 | Baseline (read-only) | tasks 21; approvals 1; audit_log 77 (ids 1–77); executions 0; agent_runs 3; mail_messages 2. APR-2026-0301 is pending (row_version 1, artifact_hash `8076f023…6002`, expires 10-Dec-2026 14:15 IST). QUO-2026-0142 is pending_approval (version 1, row_version 2, same content hash). |
-| Restart | **Pending, by the user.** The API was still the 18:01 process at the time of writing. |
-| Verification V-1…V-8 | **Pending the restart.** I will run all eight checks read-only right after it. |
+| Merge + migration | Done by the user: `feat/langchain-guardrails` fast-forwarded to `f817500`; development database at `0017_agent_run_step_id` (head) |
+| Restart | Done by the user: new API process started 04-Dec-2026 22:50:59 IST (PIDs 33108/29164) |
+| V-1 health | `/healthz` 200 ok; `/readyz` 200 ready (database at head) |
+| V-2 system/info | `mail_mode: simulator`, `llm_mode: mock`, `llm_provider: fixture`, `erp_mode: fixture`, `emergency_stop: false` |
+| V-3 llm/gateway | 200, `mode: mock`, nothing in flight |
+| V-4 JOB-01 | `ok`, **"outlook not enabled"**: the real mailbox is no longer polled (first run after the restart, 22:51 IST) |
+| V-5 counts | tasks 21, approvals 1, executions 0, agent_runs 3, mail 2. Unchanged; nothing deleted. audit_log 77 → 79: the two new rows are only `auth.login` for the operator and auditor sessions used for these checks. |
+| V-6 protected items | TSK-2026-0000015 `waiting_approval` (rv 1); APR-2026-0301 `pending` (rv 1, hash `8076f023…6002`); QUO-2026-0142 `pending_approval` (rv 2, same hash). Identical to the baseline. |
+| V-7 audit chain | `/audit/verify`: intact, no bad id |
+| V-8 gateway spend | ag02-sales and ag04-procurement: total spend 0.0, 0 calls today, 0 since the restart |
+
+**Result: real mailbox polling, real external sending and paid model calls are all disabled on the running API.** Tasks, approvals and audit history are preserved.
 
 - **S-2** (separate pilot database, pilot mailbox, restricted keys, sending disabled at first) is recorded as a
   standing condition.
@@ -175,7 +185,7 @@ All of Q-1 … Q-15 (design §4A). They are proposed answers, **not approved pol
 | AG-04 quotes with discounts, several lines, shared or unclassified charges, other UoM or quantity basis | **Safe: held for review, never ranked** (SQ-0). **Not computed** until v3 is approved and the business answers are confirmed. |
 | AG-04 WF-04 delay chain with live models | **Verified end to end** (C13) |
 | Model-call attribution per call | **Ready** (MA-1, verified live and on the harness) |
-| Running API on :8000 | `.env` is safe. **The restart and V-1…V-8 are pending.** |
+| Running API on :8000 | **Safe and verified** (V-1…V-8): simulator mail, no mailbox polling, no external send, mock models; running SQ-0 + MA-1 code |
 | Live pilot | Not started. S-2 conditions apply. |
 | AG-00 | Design only; blocked on its BRD |
 | Unsupervised production | No |
@@ -189,7 +199,7 @@ All of Q-1 … Q-15 (design §4A). They are proposed answers, **not approved pol
 | agent-backend | worktree `../agent-backend-wt`, branch `sq0-ma1` | `dbbe1e5` | SQ-0, MA-1, C13 test, docs |
 | agent-backend | same | (next commit) | this report and the testing status |
 | litellm-gateway | its current branch | `7958e2d` | `c2_reconcile.py` by step; `c2_keys.py` Haiku-only options |
-| agent-backend | `feat/langchain-guardrails` | `75c50b9` (unchanged) | **not yet merged**: see "Deviations" |
+| agent-backend | `feat/langchain-guardrails` | fast-forwarded to `f817500` by the user | merged; the development database migrated to 0017 |
 
 The local `.env` change is not committed (`.env` is ignored).
 
@@ -225,7 +235,7 @@ The local `.env` change is not committed (`.env` is ignored).
 - S-1: restore the four `.env` lines from the backup, then restart.
 
 **Deviations.**
-1. **The merge into `agent-backend` and the development-database migration were not done.** The tool permission
+1. **The merge into `agent-backend` and the development-database migration were not done by me.** (The user then did both, see §1.) The tool permission
    system refused the combined "fast-forward merge + `python -m app.migrate`" command, and I did not work around it.
    - The work is complete, tested and committed on branch `sq0-ma1`. C13 ran from that worktree against the test
      database.
@@ -238,7 +248,5 @@ The local `.env` change is not committed (`.env` is ignored).
 
 **Unresolved risks.**
 - **R-1:** keyword detection has false negatives (design §7.1 limitations). Only v3 removes this.
-- The S-1 restart and its verification are still open.
 - APR-2026-0301 expires on 10-Dec-2026 as designed.
-- The development database is behind the merged code until the migration is applied (see deviation 1).
 - One flaky frontend a11y test (passes on rerun).
