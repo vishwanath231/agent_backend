@@ -123,15 +123,21 @@ class _StepState:
 
 # ------------------------------------------------------------------ middleware
 class GatewayCallMiddleware(AgentMiddleware):
-    def __init__(self, ctx: CallContext, alias: str, defs: list[dict], state: _StepState, deadline: float):
+    def __init__(self, ctx: CallContext, alias: str, defs: list[dict], state: _StepState, deadline: float,
+                 tags: list[str] | None = None):
         super().__init__()
         self.ctx, self.alias, self.defs, self.state, self.deadline = ctx, alias, defs, state, deadline
+        # MA-1: the step model's own tag list (model_kwargs extra_body, read by ChatAnthropic when each request is
+        # built); rewritten before every attempt so each gateway call carries its step / seq / att.
+        self.tags = tags if tags is not None else []
+        self.seq = 0
 
     def wrap_model_call(self, request, handler):
         # The app's own tool definitions (strict schemas, identical to the sdk runtime), not LangChain's conversion.
         # With ProviderStrategy, create_agent passes `model_settings` (not request.tool_choice) to bind_tools.
         req = request.override(tools=self.defs, model_settings={**request.model_settings, "tool_choice": "auto"}) if self.defs else request
         sink: dict = {}
+        self.seq += 1
         token = llm_client.response_sink.set(sink)
         try:
             resp, retries, t0 = self._call_with_retries(req, handler, sink)
@@ -161,14 +167,19 @@ class GatewayCallMiddleware(AgentMiddleware):
         with llm_client.admission.slot(self.ctx.agent_id, min(s.llm_admission_wait_s, max(0.1, self.deadline - time.monotonic()))):
             while True:
                 sink.clear()
+                self.tags[:] = self.ctx.tags(seq=self.seq, att=self._retries)
+                self._ta = time.monotonic()
                 try:
                     return handler(req), self._retries, self._t0
                 except anthropic.APIError as exc:  # LangChain re-raises SDK errors as subclasses: classified as before
                     err = llm_client.classify(exc)
                     err.retries = self._retries
                     wait = GatewayClient._next_wait(err, self._retries, self.deadline)
-                    log.warning("llm call failed agent=%s purpose=%s alias=%s category=%s status=%s retry=%s wait=%s call_id=%s runtime=langchain",
-                                self.ctx.agent_id, self.ctx.purpose, self.alias, err.category, err.status, self._retries, wait, err.call_id)
+                    llm_client.log_call(self.ctx, seq=self.seq, att=self._retries, alias=self.alias, status=err.category,
+                                        call_id=err.call_id, ms=int((time.monotonic() - self._ta) * 1000))
+                    log.warning("llm call failed agent=%s purpose=%s alias=%s category=%s status=%s retry=%s wait=%s call_id=%s runtime=langchain step=%s seq=%s",
+                                self.ctx.agent_id, self.ctx.purpose, self.alias, err.category, err.status, self._retries, wait,
+                                err.call_id, self.ctx.step_id, self.seq)
                     if wait is None:
                         raise err from exc
                     llm_client._sleep(wait)
@@ -196,6 +207,9 @@ class GatewayCallMiddleware(AgentMiddleware):
         st.cost_inr += _cost_inr(model, (tin, tout), cost_usd)
         run.model, run.gateway_call_id, run.retries = model, st.last.call_id, (run.retries or 0) + retries
         run.input_tokens, run.output_tokens, run.cost_inr = st.totals[0], st.totals[1], st.cost_inr
+        llm_client.log_call(self.ctx, seq=self.seq, att=retries, alias=self.alias, status="ok", model=model,
+                            call_id=st.last.call_id, tokens=(tin, tout), cost_usd=cost_usd,
+                            ms=int((time.monotonic() - getattr(self, "_ta", t0)) * 1000))
 
 
 class ToolGuardMiddleware(AgentMiddleware):
@@ -267,7 +281,8 @@ def run_step(db, ctx: CallContext, alias: str, system: str, content: str, schema
     state = _StepState(run=run)
     model = GatewayChatAnthropic(
         model=alias, client=llm_client.client().sdk(llm_client.identity_for(ctx.agent_id)),
-        max_tokens=route.max_output_tokens, model_kwargs={"extra_body": {"litellm_metadata": {"tags": ctx.tags()}}})
+        max_tokens=route.max_output_tokens, model_kwargs={"extra_body": {"litellm_metadata": {"tags": ctx.tags(seq=1, att=0)}}})
+    step_tags = model.model_kwargs["extra_body"]["litellm_metadata"]["tags"]  # the instance's own list (MA-1)
     with _built_lock:
         MODELS_BUILT += 1
     agent = create_agent(
@@ -278,7 +293,7 @@ def run_step(db, ctx: CallContext, alias: str, system: str, content: str, schema
         middleware=[ToolGuardMiddleware(db, ctx, by_name, state),
                     ModelCallLimitMiddleware(run_limit=MAX_TOOL_ROUNDS + 1, exit_behavior="error"),
                     ModelRefusalMiddleware(),
-                    GatewayCallMiddleware(ctx, alias, defs, state, deadline)])
+                    GatewayCallMiddleware(ctx, alias, defs, state, deadline, step_tags)])
     try:
         result = agent.invoke({"messages": [HumanMessage(content=content)]}, config={"recursion_limit": RECURSION_LIMIT})
     except ModelRefusalError as exc:

@@ -61,9 +61,9 @@ Test files: `xwf` = `tests/test_xwf01_scenario.py`, `fail` = `tests/test_failure
 | PR-FR-11 | Supplier mail monitoring and classification | `PRC.MONITOR_MAIL` (PROPOSED name) | xwf | TESTED | |
 | PR-FR-12 | Supplier quote extraction (email/PDF/Excel) | `PRC.EXTRACT_QUOTE`, `documents.py` | xwf, test_quote_schema, live C2-R1 | TESTED | Scanned PDFs: NO_TEXT_LAYER → human queue (no OCR). SKL-PR-02 2.0.0; multi-line quotes: RFQ item's line only (no discounts / other lines in the contract, R-1) |
 | PR-FR-13 | Parse-failure human queue | `_human_queue`, review PATCH | fail::totals_mismatch | TESTED | |
-| PR-FR-14 | Landed cost and currency normalisation | `service.landed`, `fx_rate` | unit::landed, xwf | TESTED | FX conversion has no test; FX source is a fixture (DP-14). Single-item quotes only: discounts, shared charges and UoM are not handled (D-1…D-5, `supplier-quotation-enhancement-design.md`) |
-| PR-FR-15 | Supplier quotation comparison | `build_comparison` | xwf, unit::scoring | TESTED | |
-| PR-FR-16 | Supplier recommendation | `build_comparison` reasons | xwf | TESTED | |
+| PR-FR-14 | Landed cost and currency normalisation | `service.landed`, `fx_rate` | unit::landed, xwf | TESTED | FX conversion has no test; FX source is a fixture (DP-14). Single-item quotes only. Since SQ-0 (04-Dec-2026), quotes with discounts, shared or unclassified charges, a UoM mismatch or a different quantity basis go to review and are never ranked (`quote_guard.py`, test_sq0_guard). Computing such terms waits for v3. |
+| PR-FR-15 | Supplier quotation comparison | `build_comparison` | xwf, unit::scoring, test_sq0_guard | TESTED | SQ-0: every quote is revalidated per build; quotes that need review are shown, but not scored or ranked (PR-BR-01) |
+| PR-FR-16 | Supplier recommendation | `build_comparison` reasons | xwf, test_sq0_guard | TESTED | SQ-0: recommendation withheld while any quote of the RFQ needs review |
 | PR-FR-17 | Unapproved supplier exception path | exception reason, B3 band | xwf (RFQ add) | IN PROGRESS | Selecting an unapproved supplier has no end-to-end test |
 | PR-FR-18 | Supplier selection approval | AP-SUP-SELECT, OQ-12 guard | xwf | TESTED | |
 | PR-FR-19 | PO draft generation | `PRC.DRAFT_PO`, `render.po_pdf` | xwf | TESTED | |

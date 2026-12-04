@@ -51,7 +51,8 @@ def pytest_collection_modifyitems(config, items):
 
 
 def pytest_configure(config):
-    config.addinivalue_line("markers", "c2(id, reserve_usd): C2 test block id and its worst-case spend reserve")
+    config.addinivalue_line("markers", "c2(id, reserve_usd, allow_fixture): C2 test block id, its worst-case spend reserve, "
+                                       "and whether mock-served (fixture) steps are expected in the same test (C13)")
 
 
 @pytest.fixture(autouse=True)
@@ -65,6 +66,7 @@ def live_settings(request, monkeypatch, fresh_db):
 
     m = request.node.get_closest_marker("c2")
     cid, reserve = (m.kwargs.get("id", "?"), float(m.kwargs.get("reserve_usd", 0.0))) if m else ("?", 0.0)
+    allow_fixture = bool(m and m.kwargs.get("allow_fixture"))
     before = Ledger.spent_usd()
     if before + reserve + LATE_MARGIN_USD > STOP_USD:
         pytest.exit(f"C2 STOP before {cid}: spent USD {before:.4f} + reserve {reserve:.2f} + margin {LATE_MARGIN_USD} "
@@ -82,6 +84,8 @@ def live_settings(request, monkeypatch, fresh_db):
     yield
     rows = _collect(cid, request.node.name)
     for r in rows:
+        if allow_fixture and r["provider"] == "fixture":
+            continue  # C13: steps before the delay mail are served by the mock on purpose (0 tokens)
         assert r["provider"] == "litellm", f"{cid}: a call bypassed the gateway"
         if r["input_tokens"]:
             assert r["gateway_call_id"], f"{cid}: billed call without a gateway call id"
@@ -114,7 +118,8 @@ def _collect(cid: str, test: str) -> list[dict]:
                    "route": r.route, "status": r.status, "error_category": r.error_category, "input_tokens": tin,
                    "output_tokens": tout, "cost_inr_recorded": float(r.cost_inr or 0), "cost_inr_table": round(table_inr, 6),
                    "cost_usd": ledger_usd, "gateway_call_id": r.gateway_call_id,
-                   "latency_ms": r.latency_ms, "retries": r.retries, "provider": r.provider,
+                   "latency_ms": r.latency_ms, "retries": r.retries, "provider": r.provider, "step_id": r.step_id,
+                   "task_id": r.task_id, "cost_inr": float(r.cost_inr or 0),
                    "runtime": os.environ.get("C2_RUNTIME", "langchain")}
             out.append(row)
     Ledger.calls.extend(out)

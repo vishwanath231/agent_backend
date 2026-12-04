@@ -83,8 +83,18 @@ def test_both_runtimes_send_identical_requests(gw, runtime, sa02_tools):  # noqa
     lc_reqs, (lc_out, lc_meta) = _requests_for(gw, runtime, "langchain", script, call)
     assert len(sdk_reqs) == len(lc_reqs) == 2
     for a, b in zip(sdk_reqs, lc_reqs):
-        for k in ("model", "max_tokens", "system", "output_config", "tools", "tool_choice", "litellm_metadata"):
+        for k in ("model", "max_tokens", "system", "output_config", "tools", "tool_choice"):
             assert a.get(k) == b.get(k), k
+
+        def fixed(r):  # MA-1: step:<uuid> is new per step and rt: names the runtime; every other tag is identical
+            return [t for t in r["litellm_metadata"]["tags"] if not t.startswith(("step:", "rt:"))]
+        assert fixed(a) == fixed(b)
+    # MA-1: both calls of the step (tool round, answer) carry the same step id, seq 1 and 2, attempt 0, and the runtime
+    for reqs, rt in ((sdk_reqs, "sdk"), (lc_reqs, "langchain")):
+        tags = [dict(t.split(":", 1) for t in r["litellm_metadata"]["tags"]) for r in reqs]
+        assert tags[0]["step"] == tags[1]["step"] and len(tags[0]["step"]) == 36
+        assert [(t["seq"], t["att"], t["rt"]) for t in tags] == [("1", "0", rt), ("2", "0", rt)]
+    assert sdk_reqs[0]["litellm_metadata"]["tags"] != lc_reqs[0]["litellm_metadata"]["tags"]  # two steps, two ids
     # the tool round: same assistant turn back, same wrapped tool_result (LangChain adds is_error=false explicitly)
     assert sdk_reqs[1]["messages"][1] == lc_reqs[1]["messages"][1]
     sdk_res, lc_res = sdk_reqs[1]["messages"][2]["content"][0], lc_reqs[1]["messages"][2]["content"][0]

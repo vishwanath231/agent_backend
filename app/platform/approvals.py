@@ -29,6 +29,9 @@ HashResolver = Callable[[Session, str], tuple[int, str]]
 ARTIFACT_HASHERS: dict[str, HashResolver] = {}
 SNAPSHOTTERS: dict[str, tuple[Callable[[Session, Any], dict], type]] = {}  # artifact_type -> (payload fn, model)
 ON_DECIDED: dict[str, list[Callable[[Session, Approval], None]]] = {}
+# Business revalidation at decision time (e.g. SQ-0: the selected supplier quotation still needs no review). A hook raises
+# Conflict to refuse an approve decision; it never changes the approval or the artifact.
+BEFORE_APPROVE: dict[str, list[Callable[[Session, Approval], None]]] = {}
 PACKAGE_SECTIONS = [
     "1_request", "2_artifact", "3_amounts", "4_policy_checks", "5_evidence", "6_gaps_and_risks",
     "7_alternatives", "8_recipients", "9_effect_of_approval", "10_audit",
@@ -77,6 +80,14 @@ def _snapshot(db: Session, artifact_type: str, artifact_id: str, version: int, a
 def register_hasher(artifact_type: str):
     def deco(fn: HashResolver) -> HashResolver:
         ARTIFACT_HASHERS[artifact_type] = fn
+        return fn
+
+    return deco
+
+
+def before_approve(action: str):
+    def deco(fn):
+        BEFORE_APPROVE.setdefault(action, []).append(fn)
         return fn
 
     return deco
@@ -357,6 +368,9 @@ def decide(db: Session, approval_id: str, user: User, decision: str, reason: str
     if artifact_hash != apr.artifact_hash or live_hash != apr.artifact_hash or version != apr.artifact_version:
         raise Conflict("artifact changed since approval was requested; re-approval required",
                        code="ARTIFACT_CHANGED", extra={"approval_hash": apr.artifact_hash, "current_hash": live_hash})
+    if decision == "approve":
+        for fn in BEFORE_APPROVE.get(apr.action, []):
+            fn(db, apr)
     rec = {"decision": decision, "by": user.id, "on_behalf_of": delegator, "reason": reason, "at": now().isoformat(),
            "stage": apr.stage, "ip": ip, "auth_method": auth_method, "artifact_hash": artifact_hash,
            "roles": acting_roles, "basis": basis, "requester_approval": is_requester,

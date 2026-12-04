@@ -10,11 +10,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.agents.procurement import capabilities as pc
-from app.agents.procurement import reports, service
+from app.agents.procurement import quote_guard, reports, service
 from app.agents.procurement import supplier_followups as sfu
 from app.api.deps import can, check_if_match, idempotent, page, require, row, rows
 from app.core.errors import Conflict, Invalid, NotFound, SendDeferred, ToolError
 from app.core.money import D
+from app.core.timeutil import now
 from app.db import get_db
 from app.models.master import Item, MaterialShortage
 from app.models.platform import MailMessage, User, Workflow
@@ -308,6 +309,8 @@ class SqPatch(BaseModel):
     valid_until: date | None = None
     spec_match: str | None = None
     spec_deviation: str | None = None
+    uom: str | None = None
+    resolve: list[str] = []  # SQ-0 review-reason fingerprints the reviewer resolves; needs a note
     note: str
 
 
@@ -318,7 +321,16 @@ def review_sq(sqid: str, body: SqPatch, request: Request, user: User = Depends(r
     if q is None:
         raise NotFound("quotation not found")
     check_if_match(request, q.row_version)
-    ch = body.model_dump(exclude_none=True, exclude={"note"}, mode="json")
+    # SQ-0: a quotation under a selection in progress (or selected) is frozen: a commercial correction would not reach the
+    # approved comparison or the PO. Reject the selection approval first.
+    frozen = db.execute(select(Comparison).where(Comparison.selected_quotation_id == q.id,
+                                                 Comparison.status.in_(["pending_selection", "selected"]))).scalars().first()
+    if frozen:
+        raise Conflict(f"{q.id} is selected in {frozen.id} ({frozen.status}); reject the selection before changing it",
+                       code="QUOTE_FROZEN")
+    if body.resolve and not body.note.strip():
+        raise Invalid("a resolution needs a reason (note)", code="REASON_REQUIRED")
+    ch = body.model_dump(exclude_none=True, exclude={"note", "resolve"}, mode="json")
     for k, v in ch.items():
         if k in {"unit_price", "qty", "freight", "other_charges", "tax_amount", "total"}:
             setattr(q, k, D(v))
@@ -332,12 +344,19 @@ def review_sq(sqid: str, body: SqPatch, request: Request, user: User = Depends(r
     conflicts = service.footing(db, q)
     lc, comps, gaps = service.landed(db, q)
     q.landed_unit_cost, q.landed_components = lc, comps
-    q.conflicts = conflicts
-    q.missing_fields = gaps + ([] if q.spec_match else ["spec_match"])
-    q.status = "conflict" if conflicts else ("needs_info" if lc is None else "accepted_for_comparison")
+    q.conflicts = conflicts + [c for c in q.conflicts or [] if quote_guard.is_guard(c)]  # guard reasons survive a review
+    resolved = quote_guard.resolve(q, body.resolve, user.id, body.note, now()) if body.resolve else []
+    q.missing_fields = gaps + ([] if q.spec_match else ["spec_match"]) + [f for f in q.missing_fields or [] if f == "line_item"]
+    q.status = "received"  # recomputed below; the guard can only add reasons, never clear them
+    blocking = quote_guard.apply(db, q, user.id, why="review")
+    q.status = "conflict" if (conflicts or blocking) else ("needs_info" if lc is None else "accepted_for_comparison")
     q.reviewed_by = user.id
     q.row_version += 1
-    audit.record(db, user.id, "supplier_quotation.reviewed", "supplier_quotation", q.id, {"changes": ch, "note": body.note, "status": q.status})
+    if resolved:
+        audit.record(db, user.id, "supplier_quotation.review_resolved", "supplier_quotation", q.id,
+                     {"codes": resolved, "fingerprints": body.resolve, "note": body.note, "guard": quote_guard.GUARD})
+    audit.record(db, user.id, "supplier_quotation.reviewed", "supplier_quotation", q.id,
+                 {"changes": ch, "note": body.note, "status": q.status, "open_review_reasons": quote_guard.codes(blocking)})
     db.commit()
     return row(q)
 
@@ -386,6 +405,9 @@ def select_supplier(cid: str, body: SelectionIn, user: User = Depends(require("p
     sq = db.get(SupplierQuotation, body.supplier_quotation_id)
     if sq.status != "accepted_for_comparison":
         raise Conflict(f"quotation is {sq.status}; resolve it in the review queue first", code="QUOTE_NOT_ACCEPTED")
+    blocking = quote_guard.check(db, sq)  # SQ-0: revalidate, also quotations accepted before the guard existed
+    if blocking:
+        raise Conflict(f"{sq.id} needs review before selection: {quote_guard.codes(blocking)}", code="QUOTE_NEEDS_REVIEW")
     if not row_.eligible and not (body.exception_reason or "").strip():
         raise Invalid("selecting a non-eligible (unapproved) supplier needs an exception reason (PR-BR-06)", code="EXCEPTION_REASON_REQUIRED")
     c.selected_supplier_id, c.selected_quotation_id = sq.supplier_id, sq.id
@@ -408,6 +430,26 @@ def select_supplier(cid: str, body: SelectionIn, user: User = Depends(require("p
             workflow.advance(db, wf.id, {"payload": {"approval_id": apr.id}})
     db.commit()
     return {"comparison_id": c.id, "approval_id": apr.id, "band": apr.band}
+
+
+@approvals.before_approve("AP-SUP-SELECT")
+def _sel_revalidate(db, apr) -> None:
+    c = db.get(Comparison, apr.artifact_id)
+    sq = db.get(SupplierQuotation, c.selected_quotation_id) if c and c.selected_quotation_id else None
+    blocking = quote_guard.check(db, sq) if sq else []
+    if blocking:
+        raise Conflict(f"{sq.id} needs review before this selection can be approved: {quote_guard.codes(blocking)}",
+                       code="QUOTE_NEEDS_REVIEW")
+
+
+@approvals.before_approve("AP-PO-ISSUE")
+def _po_revalidate(db, apr) -> None:
+    po = db.get(PurchaseOrder, apr.artifact_id)
+    sq = db.get(SupplierQuotation, po.supplier_quotation_id) if po else None
+    blocking = quote_guard.check(db, sq) if sq else []
+    if blocking:
+        raise Conflict(f"{sq.id} needs review before this PO can be approved: {quote_guard.codes(blocking)}",
+                       code="QUOTE_NEEDS_REVIEW")
 
 
 @approvals.on_decided("AP-SUP-SELECT")

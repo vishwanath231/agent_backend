@@ -23,6 +23,7 @@ import inspect
 import json
 import logging
 import time
+import uuid
 from collections.abc import Callable
 from datetime import datetime, time as dtime, timezone
 from decimal import Decimal
@@ -209,7 +210,8 @@ def structured(
 
     task = db.get(Task, task_id) if task_id else None
     ctx = CallContext(agent_id=agent_id, purpose=purpose, skill_id=route.skill_id, skill_ref=skill_ref, task_id=task_id,
-                      trace_id=trace_id_var.get(), correlation_id=(task.workflow_id if task and task.workflow_id else task_id))
+                      trace_id=trace_id_var.get(), correlation_id=(task.workflow_id if task and task.workflow_id else task_id),
+                      runtime=s.llm_runtime)
     deadline = time.monotonic() + route.max_duration_s
     alias, kind, routed_from = route.preferred, "primary", None
     accepted: tuple[T, dict] | None = None  # a valid result kept while an escalation is attempted
@@ -217,9 +219,11 @@ def structured(
 
     while True:
         prompt_hash = hashlib.sha256(json.dumps([purpose, alias, system, content]).encode()).hexdigest()
+        ctx.step_id = str(uuid.uuid4())  # MA-1: one step per route attempt; every gateway call of it is tagged step:<id>
         run = AgentRun(task_id=task_id, agent_id=agent_id, purpose=purpose, provider=PROVIDER_GATEWAY, model=alias,
                        model_alias=alias, prompt_hash=prompt_hash, trace_id=ctx.trace_id, skills=skill_versions,
-                       skill_id=route.skill_id, correlation_id=ctx.correlation_id, route=kind, routed_from=routed_from)
+                       skill_id=route.skill_id, correlation_id=ctx.correlation_id, route=kind, routed_from=routed_from,
+                       step_id=ctx.step_id)
         t0 = time.monotonic()
         try:
             out, res = _call(db, ctx, alias, system, content, schema, output_format, route, deadline, tools, run)
@@ -286,7 +290,7 @@ def _call_sdk(db: Session, ctx: CallContext, alias: str, system: str, content: s
     cost_inr = Decimal(0)
     for _round in range(MAX_TOOL_ROUNDS + 1):
         res = client().create(ctx, alias=alias, system=system, messages=messages, max_tokens=route.max_output_tokens,
-                              output_format=output_format, tools=defs or None, deadline=deadline)
+                              output_format=output_format, tools=defs or None, deadline=deadline, seq=_round + 1)
         totals[0] += res.input_tokens
         totals[1] += res.output_tokens
         cost_inr += _cost_inr(res.model, (res.input_tokens, res.output_tokens), res.cost_usd)
@@ -320,7 +324,7 @@ def _mock(db, purpose, route, system, content, schema, fixture, agent_id, task_i
     prompt_hash = hashlib.sha256(json.dumps([purpose, route.preferred, system, content]).encode()).hexdigest()
     run = AgentRun(task_id=task_id, agent_id=agent_id, purpose=purpose, provider=PROVIDER_FIXTURE, model="fixture-rules",
                    model_alias=route.preferred, prompt_hash=prompt_hash, trace_id=trace_id_var.get(), skills=skill_versions,
-                   skill_id=route.skill_id, route="primary", retries=0)
+                   skill_id=route.skill_id, route="primary", retries=0, step_id=str(uuid.uuid4()))
     t0 = time.monotonic()
     try:
         out = schema.model_validate(fixture(content).model_dump())

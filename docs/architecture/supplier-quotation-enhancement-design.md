@@ -1,7 +1,15 @@
 # Supplier quotation enhancement: discounts, charges and multi-item quotations (DESIGN, not implemented)
 
-Status: **PROPOSED, awaiting approval.** No code, schema, skill or migration in this document has been implemented.
-Date: 04-Dec-2026. Owner of the business decisions: Purchase Manager (with Finance Head for tax and allocation).
+Status:
+- **Revision 2, 04-Dec-2026.**
+- **Phase 0 (SQ-0) is implemented and approved**: §7.1. **v3 (Phases 1–4) is PROPOSED and needs separate approval.**
+- Nothing of v3 is implemented: no SKL-PR-02 3.0.0, no line or adjustment tables, no allocation.
+
+Owners of the business decisions:
+- Purchase Manager;
+- Finance Head, for tax, allocation and rounding.
+
+The proposed answers in §4A are **proposals for their confirmation, not approved commercial requirements.**
 
 Labels used, as in the rest of `docs/`:
 - **DOCUMENTED**: stated in the AG-04 BRD or the implementation document.
@@ -85,8 +93,8 @@ is no failing test for any of them yet; the test cases in §12 would add one.
 D-1 to D-3 can make the system recommend on a wrong cost. A human still selects (AP-SUP-SELECT), but the
 recommendation flag and ranking are shown as computed facts.
 
-**Proposed Phase 0 below is a small fail-safe guard that closes D-1 to D-5 without a contract change.** It needs your
-approval like everything else here.
+**Phase 0 (SQ-0) closed D-1 to D-5 on 04-Dec-2026 without a contract change.** It was approved and implemented,
+and failing regression tests were written first. See §7.1.
 
 ## 4. BRD gap analysis
 
@@ -111,6 +119,37 @@ approval like everything else here.
 
 **No allocation formula, discount order or tax treatment is chosen in this design.** Each is a named policy switch.
 While a switch is unset, the quote goes to review and is not ranked (§7).
+
+## 4A. Proposed business decisions: matrix for Purchase Manager and Finance Head confirmation
+
+These answers were proposed by the reviewer on 04-Dec-2026. **They are proposals, not approved commercial policy.**
+
+How the system behaves until an answer is confirmed:
+- each policy switch stays unset, and the quote goes to review (§7);
+- confirming an answer turns on the matching switch (`policies.py`, versioned, audited);
+- the code never guesses a value.
+
+| Q | Proposed answer | Owner | Policy switch (v3) | Until confirmed |
+|---|---|---|---|---|
+| Q-1 | Multi-line supplier **documents** first. Multi-item **RFQs** in a later phase (Phase 4). | Purchase Manager | — (scope) | One-item RFQs only |
+| Q-2 | Item identity only by exact internal item code, or by a **verified** supplier-item mapping (`supplier_items`, maintained by master data). Ambiguous or unverified identity → review. | Purchase Manager, master-data owner | `quote_item_identity = exact_or_verified` | `LINE_UNMAPPED` → review |
+| Q-3 | Explicit, unconditional line discounts are deducted **before tax**, subject to the approved tax rule (Q-7) and stacking rule. | Purchase Manager, Finance Head | `quote_line_discount = before_tax`; `quote_discount_stacking` (unset) | `DISCOUNT_UNSUPPORTED` / `DISCOUNT_STACKED` |
+| Q-4 | Header discount allocated by **eligible net line value** (lines the discount covers, after their line discounts). | Finance Head | `quote_header_discount_basis = eligible_net_value` | `SHARED_CHARGE_UNALLOCATED` |
+| Q-5 | Conditional discounts (cash, early payment, volume) shown separately, never deducted. If the **base price itself** depends on an unmet condition, ranking is blocked. | Finance Head | built in (no switch) | `DISCOUNT_CONDITIONAL` (blocking when the base price depends on it) |
+| Q-6 | Compare at the **RFQ-required quantity**. | Purchase Manager | `quote_compare_qty_basis = rfq_qty` | `QTY_BASIS_MISMATCH` |
+| Q-7 | Economic landed cost **excludes confirmed recoverable** taxes and **includes non-recoverable** taxes, per Finance policy. This answers OQ-15 and replaces AS-19's blanket exclusion only when confirmed. | Finance Head | `quote_tax_treatment` (per tax type: recoverable / non_recoverable) | AS-19 as today, plus `TAX_UNCLEAR` for tax types not listed |
+| Q-8 | Shared freight uses an **explicitly approved, charge-specific** allocation basis (for example value, quantity or weight per charge kind). | Finance Head | `quote_charge_allocation = {freight: <basis>, packing: <basis>, …}` | `SHARED_CHARGE_UNALLOCATED` |
+| Q-9 | Mandatory charges enter landed cost according to an **approved charge classification**. | Finance Head | `quote_charge_kinds = {kind: mandatory/optional/excluded}` | `CHARGE_UNCLASSIFIED` |
+| Q-10 | UoM conversion only with **verified item-master conversion factors**. | Master-data owner | needs a conversion table (master data, not in scope of AG-04) | `UOM_MISMATCH` |
+| Q-11 | Existing `Decimal` precision (amounts 2 dp, unit prices 4 dp, ROUND_HALF_UP) and the ₹1 footing tolerance stay **provisional** until Finance confirms them. | Finance Head | `footing_tolerance_inr` (exists); `quote_round_off_accept` (unset) | Provisional values used; stated round-off lines → review |
+| Q-12 | Per-line comparison by default; a complete-basket comparison later (Phase 4). | Purchase Manager | `quote_basket_view` (off) | Per line |
+| Q-13 | The PO shows gross price, discount and net price. | Purchase Manager | PO template (v3, Phase 2) | PO shows the net price as reviewed |
+| Q-14 | Authorised exclusion from a comparison, with a mandatory reason and audit evidence. The quote stays visible as "excluded". | Purchase Manager | permission `procurement.exclude_quote` (PROPOSED) | No exclusion: the recommendation waits (SQ-0) |
+| Q-15 | Explicit attachment authority. Ambiguous or conflicting priced documents → review. | Purchase Manager | `quote_attachment_authority` (e.g. `single_priced_document`) | Several priced documents → review |
+
+Confirmation record: who, when, the policy version, and a link to this matrix row. A change later is a new policy version
+(S-5 scheduled activation, as for other policies). Pending approvals derived under the old version are re-derived as
+today.
 
 ## 5. Architecture
 
@@ -225,12 +264,18 @@ locator when there is no value. It does no business logic.
 
 ### 6.3 Line mapping: quote line → RFQ line (deterministic, PROPOSED)
 
-These rules are matching, not commercial policy. They are applied in order, and the first unique match wins:
+These rules are matching, not commercial policy (proposed Q-2). They are applied in order, and the first unique match
+wins:
 1. `our_item_code` equals the RFQ line's `item_id`.
-2. `supplier_part_no` equals the supplier's part number in `supplier_items`, if that column is added (Q-2).
-3. The quote has exactly one priced line and the RFQ has exactly one line.
-4. Otherwise: no automatic mapping. Reason `LINE_UNMAPPED`, or `LINE_AMBIGUOUS` when there is more than one
-   candidate.
+2. `supplier_part_no` equals a **verified** supplier part number in `supplier_items`. Verified means set by master data
+   and audited, not learnt from previous quotes.
+3. Otherwise there is no automatic mapping. The reason is `LINE_UNMAPPED`, or `LINE_AMBIGUOUS` when there is more than
+   one candidate.
+
+**Identity is validated for single-line documents too (revision 2).** A one-line quote is no longer mapped just because
+it has one line: the supplier may have quoted a different grade or item. If neither rule 1 nor rule 2 matches, the
+line goes to review. The reviewer's mapping decision can be stored as a verified supplier-item mapping only by the
+master-data owner, never automatically.
 
 **No fuzzy description matching is proposed.** A model or similarity guess would decide which price is compared, so a
 human maps the line on the review screen. The decision is recorded and audited. Description similarity may be shown
@@ -238,21 +283,57 @@ as a *hint* in the UI only.
 
 ### 6.4 Deterministic computation (PROPOSED order; policy points marked)
 
-All arithmetic uses `Decimal` (`core/money.py`): amounts 2 dp, unit prices 4 dp, ROUND_HALF_UP as today. Per mapped
+All arithmetic uses `Decimal` (`core/money.py`):
+- amounts are 2 dp and unit prices 4 dp, ROUND_HALF_UP, as today. These are provisional values (Q-11).
+- No step uses a float, and no value comes from the model except the extracted, grounded source numbers.
+
+**Revision 2 order.** Identity and the quantity/price basis are settled **before** any value is computed. Per mapped
 line ℓ:
 
 | Step | Computation | Policy point (unset → review) |
 |---|---|---|
-| 1 Gross | `gross_ℓ = qty_ℓ × unit_price_ℓ`. If the stated `amount_ℓ` differs by more than the tolerance → `LINE_AMOUNT_MISMATCH` | — |
-| 2 Price break | If breaks exist for ℓ: select the slab containing the **compared quantity**; otherwise `PRICE_BREAK_NO_SLAB` | **Q-6** compared quantity = RFQ qty or quoted qty |
-| 3 Line discount | `percent`: `gross_ℓ × pct / 100`. `amount`: as stated. `per_unit`: × qty. Only for unconditional, `sign=less`, `scope=line` | **Q-3** basis; several discounts on one line: combined how? (unset → `DISCOUNT_STACKED`) |
-| 4 Line charges | packing, loading or insurance on a line: same as step 3 with sign add | **Q-9** which kinds enter landed cost |
-| 5 Shared amounts | Header discounts and order-level freight, packing and other charges, split across lines | **Q-4 / Q-8** allocation basis (value, qty, weight or none). Exception: single-line quotes (one line in the quote) take 100 % with no policy needed, as today |
-| 6 Tax | Shown per tax line; landed inclusion per policy | **Q-7 / OQ-15** (AS-19 default: recoverable GST excluded, kept as today) |
-| 7 FX | Dated rate (PR-BR-05), applied to all amounts of the quote | Existing; missing rate → `FX_MISSING` |
-| 8 UoM | Compare only when `uom_ℓ = rfq_uom`, or a master conversion factor exists | **Q-10**; no factor → `UOM_MISMATCH` |
-| 9 Net and landed | `net_unit_ℓ = (gross − line discounts) / qty`; `landed_unit_ℓ = (net + line charges + allocated shared amounts [+ tax per policy]) / qty` | — |
-| 10 Footing | Rebuild subtotal and total from the extracted components and compare with the stated values within `footing_tolerance_inr`; a stated round-off within the tolerance is accepted only if Q-11 allows | Q-11 |
+| 0 Grounding | Every number used below must be grounded in the source with a locator (`grounding.py`). An ungrounded value is dropped → `UNGROUNDED_VALUE`. | — |
+| 1 Identity | §6.3; no mapping → stop for ℓ | Q-2 |
+| 2 UoM | Continue only if `uom_ℓ = rfq_uom` or a verified conversion factor exists. Conversion is applied to qty and price before step 3. | Q-10 → `UOM_MISMATCH` |
+| 3 Quantity basis | Compared quantity `q* = RFQ qty` (proposed Q-6). If the quote's quantity ≠ `q*` and no price applies at `q*` → `QTY_BASIS_MISMATCH`. | Q-6 |
+| 4 Price at `q*` | If slabs exist for ℓ, select the slab containing `q*`; none → `PRICE_BREAK_NO_SLAB`. Otherwise use the line's unit price (MOQ above `q*` → `QTY_BASIS_MISMATCH`). | Q-6 |
+| 5 Gross | `gross_ℓ = q* × price_ℓ` (2 dp). Check the stated `amount_ℓ` when the quote is for `q*`; a difference above the tolerance → `LINE_AMOUNT_MISMATCH`. | — |
+| 6 Line discounts | Unconditional `percent` = `gross_ℓ × pct / 100`; `amount` = as stated; `per_unit` = value × `q*`. Deducted before tax (proposed Q-3). Several discounts on one line → `DISCOUNT_STACKED` until a stacking rule exists. | Q-3 |
+| 7 Line charges | Line-scoped packing, loading or insurance per the charge classification | Q-9 |
+| 8 Shared amounts | Header discounts are allocated by eligible net line value (proposed Q-4). Order-level charges are allocated by their charge-specific approved basis (Q-8). Allocation precision: §6.4.1. | Q-4, Q-8 |
+| 9 FX | Dated rate (PR-BR-05) applied to every amount of the quote | missing → `FX_MISSING` |
+| 10 Three figures | §6.4.2: net line value, invoice total, economic landed cost | Q-7 |
+| 11 Footing | Rebuild the stated subtotal and total from the extracted components, compared within `footing_tolerance_inr`. A stated round-off is accepted only under Q-11. | PR-BR-09, Q-11 |
+
+#### 6.4.1 Allocation precision and rounding residuals (PROPOSED, for Finance confirmation under Q-11)
+
+The steps below are arithmetic that make the allocated parts add up exactly to the stated amount. **The basis itself
+(value, quantity, weight) is never chosen by code**: it comes from Q-4 / Q-8.
+
+1. Compute each line's share `s_ℓ = A × b_ℓ / Σb` exactly in `Decimal`. A is the stated shared amount and b is the
+   approved basis value of eligible lines.
+2. Round each share to the paisa (2 dp, ROUND_HALF_UP).
+3. Residual `r = A − Σ round(s_ℓ)`. It is at most ±0.01 × (number of lines − 1). Assign it to the line with the
+   **largest basis value** (ties: the lowest line reference), so that `Σ allocated = A` exactly.
+4. The trace records: A, the basis per line, the unrounded share, the rounded share, the residual, and the line that
+   received it.
+5. A residual larger than the number of lines × 0.01 is impossible by construction. If it happens it is a defect →
+   `ALLOCATION_ERROR` (review), never silently absorbed.
+
+Per-unit figures are derived **after** allocation (`landed_unit = landed_line / q*`, 4 dp). They are never allocated
+directly, so line totals stay exact.
+
+#### 6.4.2 Tax treatment, invoice total and economic landed cost are three different figures
+
+| Figure | Definition | Used for |
+|---|---|---|
+| Net line value | gross − line discounts − allocated header discounts (before tax, charges excluded) | PO line net price (Q-13 also shows gross and discount) |
+| **Invoice total** | net values + all charges + **all** taxes, as the supplier will invoice. Must foot to the stated total (PR-BR-09). | Footing; payment, cash-flow and approval amount (`amount` on AP-SUP-SELECT / AP-PO-ISSUE as today) |
+| **Economic landed cost** | net value + mandatory charges (Q-9) + **non-recoverable** taxes only (proposed Q-7); recoverable taxes excluded | Comparison and ranking (PR-BR-04 "per policy"); price score |
+
+Every figure keeps its components (PR-BR-04 "show components"). The comparison row shows the economic landed cost and
+the invoice total side by side. Until Q-7 is confirmed, AS-19 applies as today (all GST excluded). Any tax type not
+covered raises `TAX_UNCLEAR`.
 
 Conditional discounts (`condition ≠ ""`), cash and early-payment discounts are **never** deducted from landed cost
 automatically. They are shown as a separate column, "conditional terms", pending Q-5.
@@ -326,6 +407,71 @@ nullable `review_reasons` jsonb on `supplier_quotations`, or reuse of `conflicts
 want zero schema change). It also needs a `build_comparison` rule that a quote with blocking reasons is not
 eligible.
 
+### 7.1 Phase 0 (SQ-0): implemented 04-Dec-2026
+
+`app/agents/procurement/quote_guard.py` (guard `SQ0/1`). Reasons are stored in the existing `supplier_quotations.conflicts`
+(no migration), as `{code, blocking, guard, fingerprint, field, values, note, locator[, resolved]}`.
+
+| Code | Detects (deterministic) |
+|---|---|
+| `DISCOUNT_UNSUPPORTED` | "discount", "rebate"; abbreviations "disc. n %", "trade/cash/special/spl/addl/volume/qty disc"; "less n %". Zero forms are ignored ("Discount: Nil", "0 %", "no discount"). |
+| `SHARED_CHARGE_UNALLOCATED` | Multi-line document (≥ 2 priced lines, or the model reported `line_item` missing) with a charge that says "all lines / whole order / lump sum / overall…" or does not name the RFQ item's distinctive word |
+| `CHARGE_UNCLASSIFIED` | A charge (freight, transport, packing, P&F, forwarding, insurance, loading, handling, "… charges") that is a percentage, unquantified ("extra", "at actuals", "to pay"), not captured in the extracted values, or more than one non-freight kind (the v2 contract has one `other_charges`). "Included / Nil / free" are ignored. |
+| `UOM_MISMATCH` | Extracted UoM ≠ RFQ UoM after normalisation (kg/kgs, MT/tonne, nos/pcs…), or a price "per <unit>" in another unit |
+| `QTY_BASIS_MISMATCH` | Quoted qty ≠ RFQ qty; MOQ, minimum order, slabs, "and above", "or more", ranges such as "100-499 kg" |
+| `MULTI_LINE_DOCUMENT` | Informational, not blocking: the comparison row is flagged `multi_line_document` |
+
+Enforcement points:
+- extraction (`PRC.EXTRACT_QUOTE`);
+- every comparison build and recompute, which revalidates **all** quotes, including those accepted before SQ-0;
+- the review PATCH (guard reasons survive a review, and a reason is cleared only by an explicit `resolve` with a note,
+  audited as `supplier_quotation.review_resolved`);
+- the selection API (`QUOTE_NEEDS_REVIEW`);
+- the AP-SUP-SELECT and AP-PO-ISSUE approve decisions (`approvals.before_approve` hooks);
+- `PRC.DRAFT_PO`.
+
+A selected quote is frozen (`QUOTE_FROZEN`) against review edits.
+
+Effects on the comparison:
+- A quote that needs review stays visible (PR-BR-01) but gets no score, no rank and no recommendation flag.
+- It does not set the price benchmark.
+- The recommendation is withheld while any quote of the RFQ needs review.
+
+Historical comparison hashes and approval snapshots are unchanged: the payload format is not altered, and only rebuilt
+comparisons carry the new row data.
+
+**Known limitations of keyword detection.** False positives only cost a review; false negatives are the residual risk.
+- Terms not in the vocabulary, other languages, or terms only in images (scanned PDFs already go to review) are not
+  seen.
+- "Discount already included in the price" is still flagged (false positive): the reviewer resolves it with a reason.
+- A charge line that names the item in an unexpected way may be judged shared (false positive) or, rarely, specific.
+- Distinctive item words are derived from the item master text. An item described only by generic words on every
+  line makes every charge "shared" (fail-safe).
+- Price-unit detection needs a number before "per <unit>" or "/<unit>".
+- Excel rows are rebuilt from cell order. Merged cells or values in unusual columns may hide a line.
+- The guard cannot tell which of several discounts applies to the RFQ line: it flags all of them.
+
+These limits are why v3 moves the terms into the extraction contract (§6), with the guard kept as a safety net.
+
+### 7.2 Commercial corrections supersede affected approvals (revision 2)
+
+Approvals stay bound to artifact id, version and hash (CLAUDE.md rule 3). In v3, any commercial correction that changes
+a value used by a pending approval supersedes that approval. Commercial corrections are:
+- a reviewer's value correction;
+- a line mapping;
+- an allocation choice;
+- a resolution;
+- an exclusion;
+- a policy-version change that alters a computed figure.
+
+The effect:
+- The quote's computation trace gets a new version, and the comparison is rebuilt (new content hash).
+- A pending AP-SUP-SELECT on the old hash becomes `superseded`, with the reason and a link to the correction.
+- A pending AP-PO-ISSUE on a PO drafted from that quote is superseded, and the PO draft is regenerated.
+
+Phase 0 already prevents the unsafe cases by freezing the selected quote and by revalidating at both approval decisions.
+v3 adds automatic supersession so a correction need not wait for a rejection.
+
 ## 8. Locators and audit evidence
 
 - Every extracted value keeps a locator (`page 1`, `Quote!D6`, `body`), as v2 does. Lines and adjustments carry their
@@ -348,8 +494,20 @@ eligible.
 ## 10. Backward compatibility, versioning, migration
 
 **Skill.** SKL-PR-02 **3.0.0** is a major bump with a new schema file and the caller pin `major=3`, as in the C2-D1
-pattern. v2 stays in git history. Rollback = revert the commit. Records keep `contract_version`, so v1 and v2 quotes
-stay readable and comparable as today.
+pattern. v2 stays in git history. Rollback = revert the commit.
+
+**Historical provenance (revision 2).** Each quotation keeps, permanently:
+- `contract_version` (1, 2 or 3);
+- `skill_version` (e.g. `SKL-PR-02@2.0.0`), already recorded per model step in `agent_runs.skills`;
+- the guard version (`SQ0/1`) of its review reasons;
+- the formula id (`quote_calc/1`) and the policy versions of its computation trace.
+
+A record is never rewritten to a newer contract. Re-extraction under v3 creates a **new** quotation that supersedes the
+old one (the existing "revised quotation" path), so the old record, its approvals and its audit trail stay as they were.
+
+**Legacy revalidation before ranking.** v1/v2 quotes are not computed by `quote_calc`. Before any new ranking they pass
+the SQ-0 guard (in force today), using the identity and UoM checks that v2 data allows. A legacy quote with unresolved
+reasons is shown and not ranked, exactly as in Phase 0.
 
 **Data model** (PROPOSED Alembic revisions; additive only; nothing dropped, no applied revision edited):
 
@@ -448,7 +606,7 @@ at about USD 0.05–0.10.
 
 | Phase | Content | Depends on |
 |---|---|---|
-| 0 | Interim guard (§7), tests TQ-01/02/12/15/18 | Approval only |
+| 0 | Interim guard (§7.1). **Done 04-Dec-2026 (SQ-0)**, 26 regression tests | — |
 | 1 | `quote_calc.py` + policy keys (all unset) + gate + trace; v3 skill and schema; R1–R4, R6–R7 | Approval; Q-2, Q-15 |
 | 2 | Review screen and comparison UI (agent-frontend); approval snapshot; PO lines | Phase 1 |
 | 3 | Policies switched on as the business answers Q-3 … Q-13 | Business decisions |
@@ -456,9 +614,14 @@ at about USD 0.05–0.10.
 
 ## 15. Decisions requested
 
-Q-1 … Q-15 above. The most important are:
-- **Q-1:** are multi-item RFQs in scope?
-- **Q-4 / Q-8:** the allocation basis for shared amounts.
-- **Q-7 = OQ-15:** the tax treatment.
-- **Q-14:** may a reviewer exclude a quote?
-- **Approval of Phase 0**, which closes the defects D-1 to D-5 without a contract change.
+- Confirmation, or correction, of each proposed answer in §4A by the named owner (Purchase Manager, Finance Head,
+  master-data owner).
+- Separate approval of v3 Phases 1–4 (§14). The design is ready; nothing of v3 will be implemented before that
+  approval.
+
+## 16. Revision log
+
+| Rev | Date | Change |
+|---|---|---|
+| 1 | 04-Dec-2026 | First design (gap analysis, contracts, gate, migration, tests) |
+| 2 | 04-Dec-2026 | Phase 0 implemented (§7.1). Added: the proposed decision matrix (§4A); item identity validated for single-line documents (§6.3); identity, UoM and quantity/price-break basis settled before gross (§6.4); allocation precision and residuals (§6.4.1); invoice total vs economic landed cost vs tax (§6.4.2); supersession of approvals by commercial corrections (§7.2); historical provenance and legacy revalidation (§10) |

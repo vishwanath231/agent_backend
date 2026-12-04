@@ -1,6 +1,7 @@
 # Model-call attribution design (DESIGN, not implemented)
 
-Status: **PROPOSED, awaiting approval.** Date: 04-Dec-2026. Addresses risk R-4 (`c2r1-revalidation-report.md`).
+Status: **Option A approved and IMPLEMENTED on 04-Dec-2026 (MA-1)**, see §7. This addresses risk R-4
+(`c2r1-revalidation-report.md`).
 
 ## 1. Problem
 
@@ -108,3 +109,30 @@ It stays an administrator script run in a separate process with the master key. 
 - Small: about 40 lines in `llm_client.py`/`llm.py`/`lc_runtime.py`, one Alembic revision (Option A) and the tests.
 - No new dependency, table or service.
 - Needs approval of Option A, i.e. the column.
+
+## 7. Implementation (MA-1, 04-Dec-2026)
+
+| Part | Where |
+|---|---|
+| Tags `step:` `seq:` `att:` `rt:` (ids only) | `llm_client.CallContext.tags(seq, att)`. The SDK path re-tags every attempt in `GatewayClient.create(seq=…)`. The LangChain path rewrites the step model's own tag list before every attempt (`GatewayCallMiddleware`; `ChatAnthropic` reads `model_kwargs` when it builds each request). |
+| One step id per model step and route | `llm.structured`: a new UUID per route attempt (primary, fallback, escalation), also for mock runs. It is stored in `agent_runs.step_id`. |
+| Column | `agent_runtime.agent_runs.step_id varchar(36) NULL`, index `ix_agent_runtime_agent_runs_step_id`. Migration `0017_agent_run_step_id`: additive, no backfill. `correlation_id` is unchanged. |
+| Per-call log line | Logger `app.llm.calls`, one INFO line per gateway attempt: step, seq, att, rt, agent, skill, task, trace, alias, model, call_id, tokens, cost_usd, ms, status. No content. |
+| Export | `scripts/export_attribution.py`: read-only JSONL of the attribution columns |
+| Reconciliation | `../litellm-gateway/scripts/c2_reconcile.py --steps runs.jsonl`. Pure function `reconcile_steps`. It reports per step: calls, seqs, retries, failed, models, tokens, spend, latency. It also reports orphaned gateway calls (no app row), app rows without gateway calls, token, cost and last-call-id mismatches, and any content in the spend log. The C2 mode is unchanged. |
+
+**Verified on the real LiteLLM gateway** (test harness, mock upstream, 0 tokens), on both runtimes, by
+`tests/gateway/test_attribution_gateway.py`:
+- tool rounds (seq 1, 2 on one step);
+- retries (att 0, 1, 2; failures unbilled);
+- fallback and escalation (separate steps);
+- four concurrent steps (no shared calls);
+- a failed request (logged as failure, unbilled);
+- a guardrail block (attributed, no spend);
+- an orphaned billed call (reported with its task);
+- the per-call log line (ids present, canary text absent).
+
+**Limits.**
+- Rows written before MA-1 have no step id; their calls were never tagged.
+- A guardrail block that LiteLLM does not write to its spend log appears as "app row without gateway call" with
+  category `guardrail_blocked`, never as a mismatch.

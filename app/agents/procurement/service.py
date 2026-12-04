@@ -182,8 +182,14 @@ def credit_days_of(terms: str | None) -> tuple[int | None, bool]:
     return (int(m.group(1)), False) if m else (None, False)
 
 
+REVIEW_STATUSES = {"conflict", "parse_failed", "needs_info"}
+
+
 def build_comparison(db: Session, rfq: Rfq, actor: str = "AG-04") -> Comparison:
-    """OUT-PR-04: one row per received quote (PR-BR-01), never hidden; unapproved never default winner (PR-BR-06)."""
+    """OUT-PR-04: one row per received quote (PR-BR-01), never hidden; unapproved never default winner (PR-BR-06).
+    SQ-0: every quotation is revalidated by the fail-safe guard; one that needs review is shown but never scored, ranked
+    or recommended, and the recommendation is withheld while any quotation of the RFQ needs review."""
+    from app.agents.procurement import quote_guard
     weights = policies.get(db, "scoring_weights")
     policies.validate_weights(weights)
     cmp_ = db.execute(select(Comparison).where(Comparison.rfq_id == rfq.id)).scalar_one_or_none()
@@ -200,7 +206,17 @@ def build_comparison(db: Session, rfq: Rfq, actor: str = "AG-04") -> Comparison:
                                                         SupplierQuotation.status.notin_(["superseded"]))).scalars().all()
     po_date = today_ist()  # ETA basis: expected PO date = comparison date (PROPOSED)
     scored = []
+    review: list[tuple[str, str]] = []
     for sq in quotes:
+        was = sq.status
+        blocking = quote_guard.apply(db, sq, actor, why="comparison") if sq.status != "parse_failed" else []
+        if was == "accepted_for_comparison" and sq.status != was:
+            from app.platform import notifications
+
+            notifications.notify(db, role="purchase_exec", kind="quote_review", title=f"{sq.id} needs review ({sq.status})",
+                                 body=quote_guard.codes(blocking), link=f"/procurement/quotes/{sq.id}",
+                                 dedupe_key=f"sqrev|{sq.id}|{sq.status}")
+        needs_review = sq.status in REVIEW_STATUSES or bool(blocking)
         lc = sq.landed_unit_cost
         s = db.get(Supplier, sq.supplier_id) if sq.supplier_id else None
         si = db.execute(select(SupplierItem).where(SupplierItem.supplier_id == sq.supplier_id,
@@ -214,9 +230,14 @@ def build_comparison(db: Session, rfq: Rfq, actor: str = "AG-04") -> Comparison:
         eligible = True
         if not approved:
             eligible, reason = False, "supplier not approved for this item (PR-BR-06): exception approval required"
-        if sq.status in {"conflict", "parse_failed", "needs_info"} or lc is None:
+        if needs_review or lc is None:
             eligible = False
-            reason = reason or f"quotation {sq.status}: {', '.join(sq.missing_fields or []) or 'conflict'} - not ranked"
+            why = quote_guard.codes(blocking) if blocking else (", ".join(sq.missing_fields or []) or "conflict")
+            reason = (f"{reason}; " if reason else "") + f"needs review ({sq.status}): {why} - not scored or ranked"
+            flags.append("needs_review")
+            review.append((sq.id, quote_guard.codes(blocking) if blocking else sq.status))  # no free text: SKL-PR-07 number check
+        if any(c.get("code") == quote_guard.MULTI for c in sq.conflicts or [] if isinstance(c, dict)):
+            flags.append("multi_line_document")
         if sq.spec_match in {"partial", "N"}:
             flags.append("spec_deviation")
         if eta and rfq.need_by and eta > rfq.need_by:
@@ -240,8 +261,8 @@ def build_comparison(db: Session, rfq: Rfq, actor: str = "AG-04") -> Comparison:
         row = ComparisonRow(comparison_id=cmp_.id, supplier_quotation_id=sq.id, supplier_id=sq.supplier_id, eligible=eligible,
                             ineligible_reason=reason, columns=cols, risk_flags=flags, created_by=actor)
         db.add(row)
-        scored.append((row, sq, lc, eta, perf if has_hist else None, cd, adv))
-    priced = [x[2] for x in scored if x[2] is not None]
+        scored.append((row, sq, None if needs_review else lc, eta, perf if has_hist else None, cd, adv))
+    priced = [x[2] for x in scored if x[2] is not None]  # needs-review quotes never set the price benchmark
     lowest = min(priced) if priced else None
     for row, sq, lc, eta, perf, cd, adv in scored:
         if lc is None or lowest is None:
@@ -259,7 +280,12 @@ def build_comparison(db: Session, rfq: Rfq, actor: str = "AG-04") -> Comparison:
     cmp_.as_of = now()
     cmp_.recommended_supplier_id = None
     cmp_.recommendation_reasons = []
-    if eligible:
+    if review:
+        cmp_.status = "ready"
+        cmp_.recommendation_reasons = ["recommendation withheld: quotation(s) "
+                                       + "; ".join(f"{sid} ({why})" for sid, why in review)
+                                       + " need review before a supplier can be recommended (SQ-0)"]
+    elif eligible:
         top = eligible[0]
         top.recommended = True
         cmp_.recommended_supplier_id = top.supplier_id

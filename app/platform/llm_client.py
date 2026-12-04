@@ -211,11 +211,30 @@ class CallContext:
     task_id: str | None = None
     trace_id: str | None = None
     correlation_id: str | None = None
+    step_id: str | None = None  # MA-1: one per model step (= one agent_runs row)
+    runtime: str | None = None  # langchain | sdk
 
-    def tags(self) -> list[str]:
+    def tags(self, seq: int | None = None, att: int | None = None) -> list[str]:
+        """Gateway request tags: ids only, never content. MA-1 adds step / seq (call number in the step) / att (retry
+        attempt of that call, 0-based) / rt (runtime)."""
         pairs = [("agent", self.agent_id), ("purpose", self.purpose), ("skill", self.skill_ref or self.skill_id),
-                 ("task", self.task_id), ("trace", self.trace_id), ("corr", self.correlation_id)]
-        return [f"{k}:{v}" for k, v in pairs if v]
+                 ("task", self.task_id), ("trace", self.trace_id), ("corr", self.correlation_id), ("step", self.step_id),
+                 ("seq", seq), ("att", att), ("rt", self.runtime)]
+        return [f"{k}:{v}" for k, v in pairs if v is not None and v != ""]
+
+
+call_log = logging.getLogger("app.llm.calls")
+
+
+def log_call(ctx: CallContext, *, seq: int | None, att: int, alias: str, status: str, model: str | None = None,
+             call_id: str | None = None, tokens: tuple[int, int] = (0, 0), cost_usd: float | None = None,
+             ms: int | None = None) -> None:
+    """MA-1 per-call metadata line (one per gateway attempt). Ids, counts and status only: never prompt, response,
+    document text, addresses, keys or header values other than the gateway call id and cost."""
+    call_log.info("llm_call step=%s seq=%s att=%s rt=%s agent=%s skill=%s task=%s trace=%s alias=%s model=%s call_id=%s "
+                  "in=%s out=%s cost_usd=%s ms=%s status=%s",
+                  ctx.step_id, seq, att, ctx.runtime, ctx.agent_id, ctx.skill_ref or ctx.skill_id, ctx.task_id, ctx.trace_id,
+                  alias, model, call_id, tokens[0], tokens[1], cost_usd, ms, status)
 
 
 @dataclass
@@ -334,7 +353,7 @@ class GatewayClient:
 
     def create(self, ctx: CallContext, *, alias: str, system: str, messages: list[dict], max_tokens: int,
                output_format: dict | None = None, tools: list[dict] | None = None, deadline: float | None = None,
-               stream: bool | None = None) -> LLMResult:
+               stream: bool | None = None, seq: int | None = None) -> LLMResult:
         s = get_settings()
         client = self.sdk(identity_for(ctx.agent_id))
         kw: dict[str, Any] = {"model": alias, "max_tokens": max_tokens, "system": system, "messages": messages,
@@ -350,15 +369,24 @@ class GatewayClient:
         t0 = time.monotonic()
         with admission.slot(ctx.agent_id, min(s.llm_admission_wait_s, max(0.1, deadline - time.monotonic()))):
             while True:
+                kw["extra_body"] = {"litellm_metadata": {"tags": ctx.tags(seq=seq, att=retries)}}  # per attempt (MA-1)
+                ta = time.monotonic()
                 try:
                     msg, headers = self._send(client, kw, use_stream)
-                    return self._result(msg, headers, alias, retries, t0)
+                    res = self._result(msg, headers, alias, retries, t0)
+                    log_call(ctx, seq=seq, att=retries, alias=alias, status="ok", model=res.model, call_id=res.call_id,
+                             tokens=(res.input_tokens, res.output_tokens), cost_usd=res.cost_usd,
+                             ms=int((time.monotonic() - ta) * 1000))
+                    return res
                 except Exception as exc:  # noqa: BLE001 - classified below; never logged with content
                     err = exc if isinstance(exc, GatewayError) else classify(exc)
                     err.retries = retries
                     wait = self._next_wait(err, retries, deadline)
-                    log.warning("llm call failed agent=%s purpose=%s alias=%s category=%s status=%s retry=%s wait=%s call_id=%s",
-                                ctx.agent_id, ctx.purpose, alias, err.category, err.status, retries, wait, err.call_id)
+                    log_call(ctx, seq=seq, att=retries, alias=alias, status=err.category, call_id=err.call_id,
+                             ms=int((time.monotonic() - ta) * 1000))
+                    log.warning("llm call failed agent=%s purpose=%s alias=%s category=%s status=%s retry=%s wait=%s call_id=%s step=%s seq=%s",
+                                ctx.agent_id, ctx.purpose, alias, err.category, err.status, retries, wait, err.call_id,
+                                ctx.step_id, seq)
                     if wait is None:
                         raise err from (None if isinstance(exc, GatewayError) else exc)
                     _sleep(wait)
