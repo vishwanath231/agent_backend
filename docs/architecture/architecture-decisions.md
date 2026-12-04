@@ -157,3 +157,50 @@ Decimals use unconstrained `numeric`, so the stored scale, and therefore approva
 - Health reports only what this API process can observe (DB round trip, workers and scheduler in this process, `JobLock` last runs, gateway readiness without a model call, Outlook status). Anything else is "not available" with a reason. No key value (master, virtual or provider) is returned; gateway identities are booleans.
 
 **Not adopted:** a super-user role or an RBAC bypass for administrators; reading the `litellm` schema from the app; a metrics store or a new monitoring service; any table or migration (none was needed).
+
+## ADR-023 LangChain runtime for the model step; SDK runtime kept for comparison and rollback
+**Status:** accepted (user request "use litellm gateway guardrails and agent use langchain framework", plan approved 04-Dec-2026, decision D1 "model step only"). Amends ADR-016. **Decision:**
+- Only the model step uses LangChain: one skill's tool loop plus its structured answer, today's `llm._call`. With `LLM_RUNTIME=langchain` (default), it runs as a LangChain `create_agent` (`langchain==1.5.2`, `langchain-anthropic==1.8.0`, pinned) in `app/platform/lc_runtime.py`. Workflows, capabilities, prices, policies, approvals and `execution.py` are unchanged, and so is everything `llm.structured` does around the step: pause, budget, routing, fallback, escalation and `agent_runs`.
+- The model is `ChatAnthropic` built on the **same SDK client** as before: the gateway URL, the calling agent's virtual key and SDK retries 0. There is no direct provider path. A subclass keeps LiteLLM's response headers (call id, model, cost), because LangChain exposes only LangSmith headers.
+- App middleware wraps every call:
+  - `GatewayCallMiddleware` keeps the app's admission slot, retry policy, deadline, accounting and stop-reason mapping. It also enforces the limits of 4 tool rounds and 2 tool denials.
+  - `ToolGuardMiddleware` validates the arguments of every tool call, re-authorises the call through `tools.call` and wraps results as `<untrusted_data>`. It serialises the parallel tool calls that LangGraph runs in threads, because there is one DB session.
+- Structured output is sent as `output_config.format` built from `anthropic.transform_schema`, and tools as the app's own strict definitions, exactly as the SDK runtime sends them (a test compares the requests field by field). The final text is validated by the same Pydantic schema.
+- `LLM_RUNTIME=sdk` keeps the original SDK loop (`llm._call_sdk`) for comparison and rollback. Both runtimes run the same test suites.
+- No LangSmith or LangGraph persistence:
+  - tracing variables are forced off when `lc_runtime` loads, and start-up refuses them when set to true;
+  - production refuses `LANGSMITH_API_KEY` and `LANGCHAIN_API_KEY`;
+  - `run_step` refuses to run if tracing is enabled in code;
+  - LangSmith's pytest plugin is disabled;
+  - no checkpointer, no store.
+- Mock mode (`LLM_MODE=mock`) never imports or builds LangChain objects.
+
+**Not adopted:**
+- Running the workflows themselves as LangGraph agents (D1). Business decisions would move into a model loop, against rule 1.
+- LangChain `ProviderStrategy` / `response_format`. Its schema conversion and error handling differ from the app's, and refusals would surface as parse errors.
+- LangChain retry, fallback, PII and call-limit middleware. Retries must stay in one layer (ADR-016), fallbacks are routing policy, PII is a gateway guardrail (ADR-024), and limits must raise the app's error codes.
+- Streaming on the LangChain runtime. No skill needs more than 16,000 output tokens; a larger request is refused with a pointer to `LLM_RUNTIME=sdk`.
+
+**Consequence:** four more direct dependencies (langchain, langchain-core, langchain-anthropic, langgraph) and their transitive packages, including the `langsmith` client, which is installed but disabled. About 4 ms more per model step, measured; negligible next to a model call. Upgrades of LangChain must re-run the parity suite. Details: `llm-gateway.md` ("Model step"), `plan-langchain-guardrails.md`.
+
+## ADR-024 Gateway guardrails: global, local, block or mask, never retried
+**Status:** accepted (decisions D2/D3, 04-Dec-2026). Amends ADR-016. **Decision:**
+- Four LiteLLM guardrails in `../litellm-gateway/config.yaml`, all `default_on` (global: guardrails per key or team are a LiteLLM Enterprise feature), all running inside the gateway process (regex and Python; no external service, no model call):
+  - `block-credentials`: blocks API keys and tokens, request and response;
+  - `mask-payment-data`: masks card numbers, IBANs and labelled bank-account numbers, request only;
+  - `prompt-injection-screen`: blocks requests whose `<untrusted_*>` content matches the SKL-PL-01 patterns, or contains a tag breakout;
+  - `tool-allowlist`: allows only the 8 kind=LLM read tools, request and response.
+- Contacts, addresses, GSTIN and PAN are never masked: extraction needs them.
+- A block is HTTP 400 naming the guardrail. The app maps it to `guardrail_blocked` / `LLM_GUARDRAIL_BLOCKED`:
+  - not retried, no fallback model, only the guardrail's name kept (never the matched text);
+  - the task ends `blocked` with a `human_review` next action and an operator notification;
+  - `/llm/stats` counts blocks per guardrail.
+- An injection e-mail is therefore no longer processed with an alert in gateway mode: it goes to human review.
+- The two content filters and the injection screen hand their result back to LiteLLM without the `tools` entry (`guardrails/keep_tools.py`). LiteLLM 1.112.1 would otherwise convert tool definitions to OpenAI format and back, dropping `strict: true`.
+
+**Not adopted:** Presidio, Lakera, Azure Content Safety and other external guardrails (data would leave the premises, or extra services would be needed); `llm_as_a_judge` (spends tokens on every call); masking responses (it would corrupt the structured JSON); per-key guardrails (Enterprise).
+
+**Consequence:**
+- False positives: 0 masked spans over 189 project texts. The 7 blocks in that set were all deliberate injection or credential test strings.
+- In gateway mode, skill evals count an injection case as passed when the gateway blocks it **and** the app's own detector flags the text.
+- The guardrail lists stay in step with the app through `tests/test_guardrails.py`: the guardrail names, the tool names and the injection patterns.

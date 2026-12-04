@@ -118,7 +118,7 @@ Test files: `xwf` = `tests/test_xwf01_scenario.py`, `fail` = `tests/test_failure
 
 ## PROPOSED: LLM gateway (ADR-016; no source requirement ID)
 The gateway is infrastructure requested on 03-Dec-2026. It serves existing requirements and adds none:
-- SA-FR-28 / PR prompt-injection defences: unchanged, and now verified on the gateway path.
+- SA-FR-28 / PR prompt-injection defences: unchanged, and now verified on the gateway path. Since ADR-024 (04-Dec-2026) the gateway also refuses a call whose untrusted content matches the SKL-PL-01 patterns, so in gateway mode such an e-mail goes to human review instead of being processed with an alert.
 - OQ-18: data leaving the premises is documented.
 
 | Item | Implementation | Tests | Status |
@@ -128,6 +128,10 @@ The gateway is infrastructure requested on 03-Dec-2026. It serves existing requi
 | Rate limits, back-pressure, fairness, retry-after | `llm_client._Admission`, `runtime._claim`, `keys.yaml` | `test_llm_gateway.py`, `tests/gateway`, `test_postgres.py` | TESTED (mock upstream) |
 | Usage attribution and monitoring without content | migration 0010, `/api/v1/llm/*`, `/metrics` | `test_llm_gateway.py`, `tests/gateway` spend-log test | TESTED |
 | Live Anthropic behaviour | `tests/gateway/test_live_smoke.py` | — | NOT RUN (no key; needs approval) |
+| Gateway guardrails: credentials blocked, payment data masked, injection screened, tool allowlist (ADR-024) | `../litellm-gateway/config.yaml` `guardrails:`, `guardrails/*.py` | `tests/gateway/test_guardrails_gateway.py` (16), `tests/test_guardrails.py` (13) | TESTED (mock upstream); blocking also checked on the local gateway |
+| Guardrail block → no retry, no fallback, human review (D3) | `llm_client.classify`/`guardrail_of`, `runtime._guardrail_blocked` | `tests/test_guardrails.py` | TESTED |
+| LangChain model-step runtime, SDK runtime kept for rollback (ADR-023) | `app/platform/lc_runtime.py`, `llm._call`/`_call_sdk`, `LLM_RUNTIME` | `tests/test_lc_runtime.py` (17); `test_llm_gateway.py` + `tests/gateway` on both runtimes | TESTED (mock upstream); live NOT RUN (C2, needs approval) |
+| No LangSmith tracing / telemetry; no LangGraph persistence | `lc_runtime` env lock, `config._check_llm`, `pyproject.toml` | `tests/test_lc_runtime.py` (tracing tests) | TESTED |
 
 
 ## Review of 04-Dec-2026: corrections and decisions

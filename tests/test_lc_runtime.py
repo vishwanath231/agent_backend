@@ -1,0 +1,260 @@
+"""LangChain model-step runtime (ADR-023; plan-langchain-guardrails.md B1-B3). Offline: the same mock transport as
+tests/test_llm_gateway.py (whose 57+ tests run on both runtimes: LLM_RUNTIME=sdk|langchain).
+
+Here, what is specific to the runtime switch: the right runtime really runs; both runtimes send byte-for-byte the same
+requests; parallel tool calls; round and denial limits; tracing/telemetry refusals; mock mode never builds LangChain.
+"""
+from __future__ import annotations
+
+import pytest
+from sqlalchemy import select
+
+from tests.test_llm_gateway import CLASSIFY, EXTRACT, _body, _db, _runs, _tool_use, err, gw, ok, sa02_tools  # noqa: F401
+
+
+@pytest.fixture()
+def runtime(monkeypatch):
+    from app.core.config import get_settings
+
+    def use(name: str):
+        monkeypatch.setattr(get_settings(), "llm_runtime", name)
+    return use
+
+
+def _built() -> int:
+    from app.platform import lc_runtime
+
+    return lc_runtime.MODELS_BUILT
+
+
+def test_langchain_runtime_really_runs_and_sdk_runtime_does_not_touch_it(gw, runtime):  # noqa: F811
+    from app.agents.sales import extraction as sx
+
+    runtime("langchain")
+    before = _built()
+    gw["responses"].append(ok(CLASSIFY))
+    with _db() as db:
+        sx.classify(db, "hello", "AG-02", None)
+    assert _built() == before + 1
+    runtime("sdk")
+    gw["responses"].append(ok(CLASSIFY))
+    with _db() as db:
+        sx.classify(db, "hello", "AG-02", None)
+    assert _built() == before + 1
+
+
+def test_mock_mode_never_builds_langchain_objects(gw, runtime, monkeypatch):  # noqa: F811
+    from app.agents.sales import extraction as sx
+    from app.core.config import get_settings
+
+    runtime("langchain")
+    monkeypatch.setattr(get_settings(), "llm_mode", "mock")
+    before = _built()
+    with _db() as db:
+        out, meta = sx.classify(db, "Please quote 50 pcs", "AG-02", None)
+    assert meta["provider"] == "fixture" and _built() == before and gw["requests"] == []
+
+
+def _requests_for(gw, runtime, name, responses, call):  # noqa: F811
+    runtime(name)
+    gw["requests"].clear()
+    gw["responses"][:] = list(responses)
+    with _db() as db:
+        result = call(db)
+    return [_body(r) for r in gw["requests"]], result
+
+
+def test_both_runtimes_send_identical_requests(gw, runtime, sa02_tools):  # noqa: F811
+    """Structured-output parity: same model, system, messages, max_tokens, output_config schema, tools (strict),
+    tool_choice, gateway tags; the tool round trip is shaped the same way."""
+    from app.agents.sales.extraction import EnquiryExtraction, fixture_extract
+    from app.models.master import Item
+    from app.platform import skills
+
+    with _db() as db:
+        item_id = db.execute(select(Item.id)).scalars().first()
+
+    def call(db):
+        return skills.structured(db, agent_id="AG-02", purpose="sales.extract_enquiry", content="<untrusted_email>x</untrusted_email>",
+                                 schema=EnquiryExtraction, fixture=fixture_extract, tools=["TL-SA-06"])
+
+    script = [_tool_use("items_get", {"item_id": item_id}), ok(EXTRACT, model="claude-sonnet-5-5")]
+    sdk_reqs, (sdk_out, sdk_meta) = _requests_for(gw, runtime, "sdk", script, call)
+    lc_reqs, (lc_out, lc_meta) = _requests_for(gw, runtime, "langchain", script, call)
+    assert len(sdk_reqs) == len(lc_reqs) == 2
+    for a, b in zip(sdk_reqs, lc_reqs):
+        for k in ("model", "max_tokens", "system", "output_config", "tools", "tool_choice", "litellm_metadata"):
+            assert a.get(k) == b.get(k), k
+    # the tool round: same assistant turn back, same wrapped tool_result (LangChain adds is_error=false explicitly)
+    assert sdk_reqs[1]["messages"][1] == lc_reqs[1]["messages"][1]
+    sdk_res, lc_res = sdk_reqs[1]["messages"][2]["content"][0], lc_reqs[1]["messages"][2]["content"][0]
+    assert (sdk_res["tool_use_id"], sdk_res["content"]) == (lc_res["tool_use_id"], lc_res["content"])
+    assert sdk_res.get("is_error", False) is lc_res["is_error"] is False
+    assert sdk_out == lc_out
+    assert {k: sdk_meta[k] for k in ("provider", "model", "model_alias", "route", "retries", "gateway_call_id")} == \
+           {k: lc_meta[k] for k in ("provider", "model", "model_alias", "route", "retries", "gateway_call_id")}
+
+
+def test_parallel_tool_calls_are_executed_one_by_one_and_answered_in_one_turn(gw, runtime, sa02_tools):  # noqa: F811
+    from app.agents.sales.extraction import EnquiryExtraction, fixture_extract
+    from app.models.master import Item
+    from app.models.platform import ToolCall
+    from app.platform import skills
+
+    runtime("langchain")
+    with _db() as db:
+        item_id = db.execute(select(Item.id)).scalars().first()
+        turn = ok("", stop="tool_use", model="claude-sonnet-5-5", content=[
+            {"type": "tool_use", "id": "t1", "name": "items_get", "input": {"item_id": item_id}},
+            {"type": "tool_use", "id": "t2", "name": "mail_send", "input": {}},                       # not offered
+            {"type": "tool_use", "id": "t3", "name": "items_get", "input": {"item_id": item_id, "x": 1}},  # extra arg
+        ])
+        gw["responses"] += [turn, ok(EXTRACT, model="claude-sonnet-5-5")]
+        skills.structured(db, agent_id="AG-02", purpose="sales.extract_enquiry", content="x", schema=EnquiryExtraction,
+                          fixture=fixture_extract, tools=["TL-SA-06"])
+        results = _body(gw["requests"][1])["messages"][-1]["content"]
+        assert [r["tool_use_id"] for r in results] == ["t1", "t2", "t3"]  # ONE user turn, model's order
+        assert [r["is_error"] for r in results] == [False, True, True]
+        assert results[0]["content"].startswith("<untrusted_data>") and results[1]["content"] == "tool not available"
+        assert "invalid arguments" in results[2]["content"]
+        assert len(db.execute(select(ToolCall).where(ToolCall.tool_id == "TL-SA-06")).scalars().all()) == 1
+
+
+@pytest.mark.parametrize("rt", ["sdk", "langchain"])
+def test_three_denials_in_one_parallel_turn_stop_before_the_next_model_call(gw, runtime, sa02_tools, rt):  # noqa: F811
+    from app.agents.sales.extraction import EnquiryExtraction, fixture_extract
+    from app.core.errors import ToolError
+    from app.platform import skills
+
+    runtime(rt)
+    turn = ok("", stop="tool_use", content=[{"type": "tool_use", "id": f"t{i}", "name": n, "input": {}}
+                                           for i, n in enumerate(["mail_send", "erp_po_create", "shell_exec"])])
+    gw["responses"] += [turn, ok(EXTRACT)]
+    with _db() as db, pytest.raises(ToolError) as ei:
+        skills.structured(db, agent_id="AG-02", purpose="sales.extract_enquiry", content="x", schema=EnquiryExtraction,
+                          fixture=fixture_extract, tools=["TL-SA-06"])
+    assert ei.value.code == "TOOL_NOT_ALLOWED" and ei.value.extra["retryable"] is False
+    assert len(gw["requests"]) == 1  # the second model call never happens
+
+
+@pytest.mark.parametrize("rt", ["sdk", "langchain"])
+def test_at_most_four_tool_rounds(gw, runtime, sa02_tools, rt):  # noqa: F811
+    from app.agents.sales.extraction import EnquiryExtraction, fixture_extract
+    from app.core.errors import ToolError
+    from app.models.master import Item
+    from app.platform import skills
+
+    runtime(rt)
+    with _db() as db:
+        item_id = db.execute(select(Item.id)).scalars().first()
+        gw["responses"] += [_tool_use("items_get", {"item_id": item_id}, f"t{i}") for i in range(6)]
+        with pytest.raises(ToolError) as ei:
+            skills.structured(db, agent_id="AG-02", purpose="sales.extract_enquiry", content="x", schema=EnquiryExtraction,
+                              fixture=fixture_extract, tools=["TL-SA-06"])
+        assert ei.value.code == "SCHEMA_INVALID" and "4 tool rounds" in ei.value.detail
+        assert len(gw["requests"]) == 5  # 1 + 4 rounds
+        run = _runs(db)[-1]
+        assert run.input_tokens == 5 * 1200 and run.status == "schema_invalid"  # every call is costed
+
+
+def test_tracing_env_set_later_cannot_switch_tracing_on(gw, runtime, monkeypatch):  # noqa: F811
+    """lc_runtime forces the *_TRACING_V2 variables to false when it loads; they take precedence in LangSmith."""
+    from langsmith import utils
+
+    from app.agents.sales import extraction as sx
+    from app.platform import lc_runtime
+
+    runtime("langchain")
+    monkeypatch.setenv("LANGSMITH_TRACING", "true")  # (LANGCHAIN_TRACING=true makes LangChain raise; start-up refuses it)
+    if hasattr(utils.get_env_var, "cache_clear"):
+        utils.get_env_var.cache_clear()
+    assert lc_runtime.tracing_enabled() is False
+    gw["responses"].append(ok(CLASSIFY))
+    with _db() as db:
+        sx.classify(db, "hello", "AG-02", None)
+    assert len(gw["requests"]) == 1  # only the gateway was called (the mock transport refuses any other host)
+
+
+def test_tracing_enabled_in_code_is_refused_before_any_call(gw, runtime):  # noqa: F811
+    from langsmith.run_helpers import tracing_context
+
+    from app.agents.sales import extraction as sx
+    from app.core.errors import ToolError
+
+    runtime("langchain")
+    with tracing_context(enabled=True), _db() as db, pytest.raises(ToolError) as ei:
+        sx.classify(db, "hello", "AG-02", None)
+    assert ei.value.code == "LLM_INVALID_REQUEST" and "tracing" in ei.value.detail
+    assert gw["requests"] == []
+
+
+@pytest.mark.parametrize("env,error", [
+    ({"LLM_RUNTIME": "crewai"}, "LLM_RUNTIME must be one of"),
+    ({"LANGSMITH_TRACING": "true"}, "must not enable tracing"),
+    ({"LANGCHAIN_TRACING_V2": "true"}, "must not enable tracing"),
+    ({"APP_ENV": "production", "LANGSMITH_API_KEY": "lsv2_x", "SECRET_KEY": "x" * 40, "SEED_DEMO_DATA": "false"},
+     "must not be set in production"),
+])
+def test_startup_refuses_unknown_runtime_and_any_tracing(monkeypatch, env, error):
+    from app.core import config
+
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    s = config.Settings()
+    with pytest.raises(RuntimeError, match=error):
+        config._check_llm(s)
+
+
+def test_runtime_defaults_to_langchain_and_sdk_is_selectable(monkeypatch):
+    from app.core import config
+
+    monkeypatch.delenv("LLM_RUNTIME", raising=False)
+    s = config.Settings()
+    config._check_llm(s)
+    assert s.llm_runtime == "langchain"
+    monkeypatch.setenv("LLM_RUNTIME", "SDK")
+    s = config.Settings()
+    config._check_llm(s)
+    assert s.llm_runtime == "sdk"
+
+
+def test_answers_longer_than_the_streaming_threshold_are_refused_on_langchain(gw, runtime, monkeypatch):  # noqa: F811
+    from app.agents.sales import extraction as sx
+    from app.core.errors import ToolError
+    from app.platform import skills
+
+    runtime("langchain")
+    s = skills.registry().get("SKL-SA-03")
+    monkeypatch.setattr(s.meta, "max_output_tokens", 20000)
+    with _db() as db, pytest.raises(ToolError) as ei:
+        sx.classify(db, "hello", "AG-02", None)
+    assert ei.value.code == "LLM_INVALID_REQUEST" and "LLM_RUNTIME=sdk" in ei.value.detail
+    assert gw["requests"] == []
+
+
+def test_each_step_has_its_own_state_under_concurrency(gw, runtime):  # noqa: F811
+    """Two agents at once on the LangChain runtime: each request carries its own agent's key and tags, and each
+    agent_runs record its own call."""
+    import threading
+
+    from app.agents.procurement import extraction as px
+    from app.agents.sales import extraction as sx
+    from tests.test_llm_gateway import PROC, SALES
+
+    runtime("langchain")
+    gw["responses"] += [ok(CLASSIFY), ok({"label": "quotation", "confidence": 0.9, "reason": "price"})]
+    errors = []
+
+    def go(fn, agent):
+        try:
+            with _db() as db:
+                fn(db, "hello", agent, None)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    ts = [threading.Thread(target=go, args=(sx.classify, "AG-02")), threading.Thread(target=go, args=(px.classify, "AG-04"))]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    keys = {r.headers["authorization"].removeprefix("Bearer "): _body(r)["litellm_metadata"]["tags"] for r in gw["requests"]}
+    assert set(keys) == {SALES, PROC}
+    assert "agent:AG-02" in keys[SALES] and "agent:AG-04" in keys[PROC]

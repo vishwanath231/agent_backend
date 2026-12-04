@@ -24,7 +24,7 @@ from app.core.timeutil import aware, now
 from app.db import SessionLocal
 from app.models.platform import Task
 from app.platform import audit, controls, events
-from app.platform.envelope import Envelope, fail
+from app.platform.envelope import Envelope, EnvelopeError, NextAction, fail
 from app.platform.ids import next_id
 
 log = logging.getLogger(__name__)
@@ -155,6 +155,16 @@ def _status_from_envelope(env: Envelope) -> str:
     }[env.status]
 
 
+def _guardrail_blocked(agent_id: str, capability: str, exc: ToolError) -> Envelope:
+    """A gateway guardrail refused the model call (decision D3): the task stops as `blocked` for a human, it is not
+    retried and no other model is tried. Only the guardrail's name is kept, never the content it matched."""
+    guardrail = str(exc.extra.get("guardrail") or "unknown")
+    msg = f"stopped by gateway guardrail {guardrail}; needs human review"
+    return Envelope(agent_id=agent_id, capability=capability, status="blocked", summary=msg,
+                    error=EnvelopeError(code=exc.code, message=msg, retryable=False),
+                    next_actions=[NextAction(action="human_review", owner="agent_operator", detail=f"guardrail {guardrail}")])
+
+
 def run_task(task_id: str, worker_id: str = "inline") -> Task | None:
     db = SessionLocal()
     try:
@@ -188,7 +198,10 @@ def run_task(task_id: str, worker_id: str = "inline") -> Task | None:
             retryable = exc.extra.get("retryable", exc.code in {"MAIL_UNAVAILABLE", "ERP_UNAVAILABLE", "PEER_TIMEOUT", "LLM_UNAVAILABLE",
                                                                 "LLM_RATE_LIMITED", "LLM_BACKPRESSURE"})
             retry_after_s = float(exc.extra.get("retry_after_s") or 0)
-            env = fail(spec.agent_id, task.capability, exc.code, exc.detail, retryable=retryable)
+            if exc.code == "LLM_GUARDRAIL_BLOCKED":
+                env = _guardrail_blocked(spec.agent_id, task.capability, exc)
+            else:
+                env = fail(spec.agent_id, task.capability, exc.code, exc.detail, retryable=retryable)
             env.task_id = task.id
         except Exception as exc:  # noqa: BLE001
             log.exception("capability crashed %s", task.capability)
@@ -217,14 +230,14 @@ def run_task(task_id: str, worker_id: str = "inline") -> Task | None:
         task.lease_owner = None
         audit.record(db, spec.agent_id, f"task.{task.status}", "task", task.id,
                      {"capability": task.capability, "summary": env.summary[:300]})
-        if task.status == "failed":
+        if task.status == "failed" or (env.error is not None and env.error.code == "LLM_GUARDRAIL_BLOCKED"):
             events.publish(db, "agent.exception", spec.agent_id, dedupe_key=task.id, entity=("task", task.id, None),
                            severity="high", workflow_id=task.workflow_id,
                            data={"capability": task.capability, "error": task.error})
             from app.platform import notifications
 
             notifications.notify(db, role="agent_operator", kind="agent_exception",
-                                 title=f"{spec.agent_id} {task.capability} failed",
+                                 title=f"{spec.agent_id} {task.capability} {'blocked by a guardrail' if task.status == 'blocked' else 'failed'}",
                                  body=env.summary, link=f"/agents/tasks/{task.id}", dedupe_key=f"exc|{task.id}")
         if task.workflow_id:
             from app.platform import workflow

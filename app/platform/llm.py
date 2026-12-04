@@ -233,7 +233,8 @@ def structured(
                 continue
             return out, meta
         except GatewayError as err:
-            run.status, run.error_category, run.retries = "error", err.category, err.retries
+            run.status = "guardrail_blocked" if err.category == "guardrail_blocked" else "error"
+            run.error_category, run.retries = err.category, err.retries
             run.gateway_call_id = err.call_id
             run.error = redact(str(err), 2000)
             if accepted is not None:  # escalation failed: the earlier valid result stands
@@ -263,7 +264,19 @@ def _json_schema(schema: type[BaseModel]) -> dict:
 
 def _call(db: Session, ctx: CallContext, alias: str, system: str, content: str, schema: type[T], output_format: dict,
           route: model_routing.Route, deadline: float, tool_ids: list[str] | None, run: AgentRun) -> tuple[T, LLMResult]:
-    """One routed call: optional read-tool rounds, then the structured answer. Fills usage on `run` as it goes."""
+    """One routed model step on the configured runtime (LLM_RUNTIME, ADR-023). Both runtimes send the same requests
+    through the same SDK client and gateway key, and enforce the same limits; `langchain` is the default, `sdk` the
+    comparison and rollback path."""
+    if get_settings().llm_runtime == "langchain":
+        from app.platform import lc_runtime  # imported only here: mock mode never loads LangChain
+
+        return lc_runtime.run_step(db, ctx, alias, system, content, schema, output_format, route, deadline, tool_ids, run)
+    return _call_sdk(db, ctx, alias, system, content, schema, output_format, route, deadline, tool_ids, run)
+
+
+def _call_sdk(db: Session, ctx: CallContext, alias: str, system: str, content: str, schema: type[T], output_format: dict,
+              route: model_routing.Route, deadline: float, tool_ids: list[str] | None, run: AgentRun) -> tuple[T, LLMResult]:
+    """LLM_RUNTIME=sdk: one routed call, optional read-tool rounds, then the structured answer. Fills usage on `run`."""
     messages: list[dict] = [{"role": "user", "content": content}]
     defs, by_name = tool_definitions(ctx.agent_id, tool_ids) if tool_ids else ([], {})
     denials: list[str] = []

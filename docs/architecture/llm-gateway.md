@@ -45,11 +45,15 @@ capability → skills.structured(...)                         app/platform/skill
            → llm.structured(..., route=Route)              app/platform/llm.py
                pause check (AGENT_PAUSED) → budget check (LLM_BUDGET_EXCEEDED)
                for each attempt in [preferred, fallback?, escalation?]:
-                   → llm_client.client().create(ctx, alias, ...)   app/platform/llm_client.py
+                   → llm._call: ONE model step on LLM_RUNTIME (ADR-023)
+                       langchain (default): lc_runtime.run_step → LangChain create_agent + app middleware
+                       sdk (rollback):      llm._call_sdk     → llm_client.client().create(...) loop
+                       either way, per model call:
                          admission slot per agent (LLM_BACKPRESSURE if none in LLM_ADMISSION_WAIT_S)
-                         anthropic SDK → LiteLLM /v1/messages  (max_retries=0, timeout=LLM_REQUEST_TIMEOUT_SECONDS)
+                         anthropic SDK client → LiteLLM /v1/messages (max_retries=0, timeout=LLM_REQUEST_TIMEOUT_SECONDS)
+                           LiteLLM guardrails (ADR-024) before and after the provider
                          bounded retry of transient errors, honouring retry-after ≤ LLM_RETRY_MAX_WAIT_S
-                   tool-call loop (≤4 rounds, typed + allowlisted tools only)
+                       tool-call loop (≤4 rounds, ≤2 denials, typed + allowlisted read tools only)
                    schema validation, grounding, AgentRun row (own transaction)
 ```
 
@@ -62,6 +66,69 @@ capability → skills.structured(...)                         app/platform/skill
 - **Attribution:** every call carries `litellm_metadata.tags` (`agent:`, `purpose:`, `skill:`, `task:`, `trace:`, `corr:`).
   - LiteLLM keeps these in its spend log and does **not** forward them upstream (verified).
   - The response headers `x-litellm-call-id` and `x-litellm-response-cost` are stored on the app's `agent_runtime.agent_runs` row (`gateway_call_id`, `cost_inr`), so an app task and a gateway spend-log entry can be joined.
+
+## Model step: LangChain runtime (ADR-023)
+
+`LLM_RUNTIME=langchain` (default) runs the model step as a LangChain agent. The SDK loop is kept as
+`LLM_RUNTIME=sdk` (comparison and rollback). Nothing else moves: the boxes outside "model step" are the same code
+for both runtimes.
+
+```mermaid
+flowchart LR
+    subgraph app[agent-backend]
+      cap[capability<br/>deterministic code] --> sk[skills.structured]
+      sk --> st[llm.structured<br/>pause · budget · routing<br/>fallback · escalation · agent_runs]
+      st -->|LLM_RUNTIME=langchain| lc
+      st -->|LLM_RUNTIME=sdk| sdk[llm._call_sdk<br/>SDK loop]
+      subgraph lc[lc_runtime.run_step: one model step]
+        ag[LangChain create_agent] --> gcm[GatewayCallMiddleware<br/>admission · retries · deadline<br/>headers · tokens · cost<br/>4 rounds · 2 denials]
+        ag --> tgm[ToolGuardMiddleware<br/>validate args · tools.call<br/>untrusted wrap · lock]
+        gcm --> cm[GatewayChatAnthropic<br/>same SDK client]
+      end
+      tgm --> tools[tools.call<br/>agent + skill allowlist<br/>read-only]
+      st --> gr[grounding · matching · policies]
+    end
+    cm -->|virtual key| gw
+    sdk -->|virtual key| gw
+    subgraph gw[LiteLLM gateway 127.0.0.1:4000]
+      g1[block-credentials] --> g2[mask-payment-data] --> g3[prompt-injection-screen] --> g4[tool-allowlist]
+    end
+    gw --> up[(Claude on Microsoft Foundry)]
+```
+
+One model step with one tool round, on the LangChain runtime:
+
+```mermaid
+sequenceDiagram
+    participant L as llm.structured
+    participant R as lc_runtime.run_step
+    participant A as create_agent (LangGraph)
+    participant G as GatewayCallMiddleware
+    participant T as ToolGuardMiddleware
+    participant W as LiteLLM gateway
+    participant P as Claude (Foundry)
+    L->>R: ctx, alias, system, content, schema, route, deadline, tools, AgentRun
+    R->>A: invoke(HumanMessage(content))
+    A->>G: model call 1
+    G->>G: denials ≤ 2? calls ≤ 5? admission slot
+    G->>W: POST /v1/messages (agent key, strict tools, output_config, tags)
+    W->>W: pre-call guardrails
+    W->>P: request (payment data masked)
+    P-->>W: tool_use
+    W->>W: post-call guardrails
+    W-->>G: 200 + x-litellm-call-id, cost
+    G->>G: account tokens/cost on AgentRun; stop reason checks
+    A->>T: tool calls (parallel threads)
+    T->>T: lock · validate args · tools.call · wrap <untrusted_data>
+    T-->>A: ToolMessages (one user turn)
+    A->>G: model call 2
+    G->>W: POST /v1/messages
+    W-->>G: 200 JSON answer
+    A-->>R: final AIMessage
+    R->>R: schema.model_validate_json
+    R-->>L: (output, last call)
+    Note over G,W: guardrail 400 → GatewayError guardrail_blocked:<br/>no retry, no fallback → task blocked, human review
+```
 
 ## Retries, fallback, escalation: one layer each
 
@@ -93,6 +160,8 @@ capability → skills.structured(...)                         app/platform/skill
 | Context window exceeded | `LLM_CONTEXT_TOO_LARGE` | no |
 | Refusal / invalid JSON / truncated | `LLM_REFUSED` / `SCHEMA_INVALID` (cost still recorded) | per capability |
 | Agent paused (emergency stop) | `AGENT_PAUSED` before any model call | yes, after resume |
+| Gateway guardrail block (ADR-024) | `LLM_GUARDRAIL_BLOCKED`; task `blocked`, `human_review`, operator notified | no (no retry, no fallback) |
+| More than 2 refused tool calls / more than 4 tool rounds | `TOOL_NOT_ALLOWED` / `SCHEMA_INVALID` | no |
 
 ## Verification status
 
@@ -106,5 +175,7 @@ capability → skills.structured(...)                         app/platform/skill
 | Spend-log tags; no prompts stored | ✅ | ❌ |
 | Model ids exist on the account (`verify_models.py`) | — | ❌ not run |
 | Load (10/25/50/100 concurrent tasks) | ✅ [llm-load-testing.md](../infrastructure/llm-load-testing.md) | ❌ |
+| Guardrails: block, mask, injection, tool allowlist, `strict` kept | ✅ `tests/gateway/test_guardrails_gateway.py` | blocking only, on the local gateway (no upstream call) |
+| LangChain runtime = SDK runtime (requests, results, limits) | ✅ both runtimes, all suites | ❌ (C2, needs approval) |
 
 The live smoke test (`tests/gateway/test_live_smoke.py`) and the model check are ready, but they need an Anthropic key and explicit approval for the spend.

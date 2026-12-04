@@ -58,7 +58,14 @@ CATEGORIES: dict[str, tuple[str, bool]] = {
     "budget_exceeded": ("LLM_BUDGET_EXCEEDED", False),
     "context_window": ("LLM_CONTEXT_TOO_LARGE", False),
     "invalid_request": ("LLM_INVALID_REQUEST", False),
+    # A gateway guardrail refused the request or the response (../litellm-gateway/config.yaml). Never retried and
+    # never sent to a fallback model (another model would get the same content): the task goes to human review.
+    "guardrail_blocked": ("LLM_GUARDRAIL_BLOCKED", False),
 }
+
+# Guardrails configured in the gateway; anything else that looks like a guardrail block is reported as "unknown".
+GUARDRAILS = frozenset({"block-credentials", "mask-payment-data", "prompt-injection-screen", "tool-allowlist"})
+_GUARDRAIL_IN_TEXT = re.compile(r"Guardrail: ([A-Za-z0-9_-]+)|Content blocked: ([A-Za-z0-9_-]+)")
 
 _SECRET = re.compile(r"(sk-[A-Za-z0-9_\-]{6})[A-Za-z0-9_\-]+|(Bearer\s+)[A-Za-z0-9_\-.]+|([0-9a-f]{12})[0-9a-f]{52}", re.I)
 
@@ -76,9 +83,10 @@ class GatewayError(Exception):
     """A model call that failed after this layer's retries. `category` drives fallback and task retry decisions."""
 
     def __init__(self, category: str, message: str, *, status: int | None = None, retry_after_s: float | None = None,
-                 retries: int = 0, call_id: str | None = None):
+                 retries: int = 0, call_id: str | None = None, guardrail: str | None = None):
         super().__init__(message)
         self.category, self.status, self.retry_after_s, self.retries, self.call_id = category, status, retry_after_s, retries, call_id
+        self.guardrail = guardrail
 
     @property
     def retryable(self) -> bool:
@@ -89,6 +97,8 @@ class GatewayError(Exception):
         extra: dict[str, Any] = {"retryable": retryable, "category": self.category, "retries": self.retries}
         if self.retry_after_s is not None:
             extra["retry_after_s"] = self.retry_after_s
+        if self.guardrail is not None:
+            extra["guardrail"] = self.guardrail
         return ToolError(f"LLM {self.category}: {redact(str(self), 300)}", code=code, extra=extra)
 
 
@@ -103,6 +113,27 @@ def _retry_after(headers) -> float | None:
             except ValueError:
                 return None
     return None
+
+
+def guardrail_of(exc) -> str | None:
+    """Name of the gateway guardrail that blocked this 400, or None if it is not a guardrail block.
+
+    Pre-call blocks carry error.provider_specific_fields.guardrail_name; post-call blocks only say
+    "Guardrail raised an exception, Guardrail: <name>, ...". The matched text is never returned."""
+    body = getattr(exc, "body", None)
+    err = body.get("error") if isinstance(body, dict) else None
+    psf = err.get("provider_specific_fields") if isinstance(err, dict) else None
+    if isinstance(psf, dict):
+        name = psf.get("guardrail_name") or psf.get("guardrail")
+        if isinstance(name, str) and name:
+            return name if name in GUARDRAILS else "unknown"
+    text = str(err.get("message", "")) if isinstance(err, dict) else str(exc)
+    low = text.lower()
+    if not ("content blocked" in low or "guardrail" in low):
+        return None
+    m = _GUARDRAIL_IN_TEXT.search(text)
+    name = next((g for g in (m.groups() if m else ()) if g), None)
+    return name if name in GUARDRAILS else "unknown"
 
 
 def classify(exc: Exception) -> GatewayError:
@@ -121,6 +152,10 @@ def classify(exc: Exception) -> GatewayError:
     hdrs = exc.response.headers if exc.response is not None else None
     call_id = hdrs.get("x-litellm-call-id") if hdrs is not None else None
     ra = _retry_after(hdrs)
+    if st == 400 and (guardrail := guardrail_of(exc)) is not None:
+        # only the guardrail's name is kept: the error text may quote the blocked content
+        return GatewayError("guardrail_blocked", f"blocked by gateway guardrail {guardrail}", status=st, call_id=call_id,
+                            guardrail=guardrail)
     if "budget" in low and ("exceed" in low or "crossed" in low):
         cat = "budget_exceeded"
     elif st == 429:

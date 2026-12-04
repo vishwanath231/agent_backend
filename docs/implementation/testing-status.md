@@ -2,6 +2,36 @@
 
 Only results that were actually executed are recorded here.
 
+## Gateway guardrails (ADR-024) + LangChain model-step runtime (ADR-023): 04-Dec-2026, branch `feat/langchain-guardrails`
+Mock upstream / in-process mock transport only. **0 tokens**: the real gateway's five keys show spend USD 0.00; the only requests sent to it were guardrail blocks (400, `x-litellm-response-cost: 0`) and admin listings.
+```
+dependencies: langchain 1.5.2, langchain-anthropic 1.8.0 (+ langchain-core 1.9.0, langgraph 1.2.25, langgraph-checkpoint 4.3.2,
+  langgraph-prebuilt 1.1.3, langgraph-sdk 0.4.14, langsmith 0.16.7 and their dependencies); no existing package changed version;
+  anthropic stays 2.16.0; pip check → No broken requirements found
+local gateway (127.0.0.1:4000, Foundry upstream) after restart: /guardrails/list → the 4 guardrails;
+  fake key → 400 block-credentials, injection → 400 prompt-injection-screen, unknown tool → 400 tool-allowlist (cost 0 each)
+tests/test_llm_gateway.py (58)            LLM_RUNTIME=sdk 58 passed · LLM_RUNTIME=langchain 58 passed
+tests/test_lc_runtime.py (17)             17 passed (runtime selection, mock mode builds no LangChain, request parity field by field,
+                                          parallel tool calls, 3 denials in one turn, 4-round limit on both runtimes, tracing refusals,
+                                          LLM_RUNTIME validation, streaming threshold, two agents concurrently)
+tests/test_guardrails.py (13)             13 passed (block final + name only, unrelated 400, task blocked → human review + notification,
+                                          stats per guardrail, config in step with app: names, tool allowlist, injection patterns, masking scope)
+tests/gateway (harness, real LiteLLM 1.112.1 image, guardrails on): LLM_RUNTIME=sdk 33 passed, 2 skipped · langchain 33 passed, 2 skipped
+                                          (17 integration incl. AG-02, AG-04, Chapter 13 XWF-01 + 16 guardrail; skipped = live smoke)
+false-positive check (A3): 189 project texts through the harness guardrails → 0 masked spans; 7 blocks, all deliberate test strings
+skill_eval, gateway mode on the harness (mock answers): per-case results identical on sdk and langchain (0 differences);
+  the 3 injection cases end as "guardrail" (safe outcome) on both. Accuracy figures are not meaningful (mock JSON).
+latency per model step (40 calls, after warm-up): offline sdk 10.1 ms / langchain 14.5 ms (p95 12.0 / 16.2);
+  harness gateway + guardrails sdk 51.5 ms / langchain 59.3 ms (p95 82.4 / 73.2)
+full backend suite (excl. tests/gateway): LLM_RUNTIME=langchain 344 passed · LLM_RUNTIME=sdk 344 passed
+agent-frontend: vitest 100 passed (11 files); Playwright mock project (Edge, own mock server on :5175) 111 passed, 2 failed, 15 skipped
+  (screenshots, opt-in). Failures not related to this change (no frontend file changed): /procurement/executions passed on re-run
+  (load flake); auth "next parameter" asserts the URL localhost:5174 and the suite had to run on :5175 because :5174 is held by an
+  existing non-mock Vite server that was left running. Playwright "live" project not run (needs a running backend; opt-in).
+```
+**Found and fixed while testing:** with the guardrails on, LiteLLM 1.112.1 dropped `strict: true` from tool definitions (existing harness test `test_tool_calling_through_the_gateway` failed on both runtimes). Fixed in the gateway (`guardrails/keep_tools.py`) and covered by `test_tool_definitions_reach_the_provider_unchanged`.
+**Not run:** any live model call (C2). Masking has therefore not been seen against Foundry.
+
 ## Operations & Cost restored + Admin module visibility (ADR-022): 04-Dec-2026, branch `feat/stage3-ui-consolidation`
 Test DB `manufacturing_agents_test`, `LLM_MODE=mock`, `MAIL_MODE=simulator`, `ALLOW_EXTERNAL_SEND=false`. No real email was sent and no tokens were spent.
 ```
