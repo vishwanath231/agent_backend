@@ -2,6 +2,16 @@
 
 Only results that were actually executed are recorded here.
 
+## Models: Haiku 5.5 + Sonnet 5.5 only, Opus 5.5 removed (user decision): 04-Dec-2026
+`fast-model` → `claude-haiku-5-5`; `standard-model` and `reasoning-model` → `claude-sonnet-5-5`. Opus is removed from the gateway `.env`, `.env.example`, harness, mock upstream, the app's price table and the frontend mock data. Unknown models are now priced at the Sonnet rate (the most expensive model in use). **0 tokens.**
+```
+local gateway /model/info: fast-model → claude-haiku-5-5, standard-model → claude-sonnet-5-5, reasoning-model → claude-sonnet-5-5; 4 guardrails
+test_llm_gateway + test_lc_runtime + test_guardrails: sdk 96 passed · langchain 96 passed
+tests/gateway (harness, reasoning-model → sonnet): sdk 39 passed, 2 skipped · langchain 39 passed, 2 skipped
+agent-frontend vitest 100 passed · ruff clean
+```
+**Not verified:** that the Foundry deployment `claude-sonnet-5-5` exists. It is a C2 pre-flight item: on 03-Dec-2026 the resource had only Haiku and Opus deployments.
+
 ## Regression closure + stabilisation checks: 04-Dec-2026 (backend `feat/langchain-guardrails`, frontend `test/e2e-stability` 34a2b31)
 No runtime code changed (user: stop expanding the framework). Mock upstream only, **0 tokens**.
 ```

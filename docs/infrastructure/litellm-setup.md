@@ -34,7 +34,7 @@ The gateway reaches Claude in one of two ways, selected by `LLM_UPSTREAM` in `.e
 | `foundry` | `ANTHROPIC_FOUNDRY_API_KEY` plus `ANTHROPIC_FOUNDRY_RESOURCE` (the resource name), or `ANTHROPIC_FOUNDRY_BASE_URL` | `azure_ai` | `https://<resource>.services.ai.azure.com/anthropic/v1/messages` (`x-api-key`) |
 
 With `foundry`:
-- The `CLAUDE_*_MODEL` values are your Foundry **deployment names**. You need one deployment per alias (Haiku, Sonnet and Opus), or point two aliases at the same deployment deliberately.
+- The `CLAUDE_*_MODEL` values are your Foundry **deployment names**. This project uses two deployments: `claude-haiku-5-5` (`fast-model`) and `claude-sonnet-5-5` (`standard-model` **and** `reasoning-model`). Opus 5.5 is not used (user decision 04-Dec-2026).
 - Rate limits are the **Foundry deployments' quotas**, not the Anthropic Console's. Set `LLM_PROVIDER_*` from the Foundry portal ([llm-rate-limits.md](llm-rate-limits.md)).
 - Use the resource's "Keys and Endpoint" key. The other endpoints the portal lists are not used: the *project* endpoint (`…/api/projects/<project>`) and the *Azure OpenAI* endpoint (`….openai.azure.com/openai/v1`) do not serve Claude through the Anthropic Messages API.
 - **Model check without the gateway running:**

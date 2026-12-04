@@ -45,8 +45,10 @@ log = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
 
 # Fallback estimate, INR per million tokens (USD list price x 84), used when the gateway reports no cost.
-# An unknown model is costed at the Opus rate (over-estimates, so the budget cap errs on the safe side).
-PRICE_INR_PER_MTOK = {"claude-opus-5-5": (336, 1680), "claude-haiku-5-5": (8.4, 42), "claude-sonnet-5-5": (168, 840)}
+# Only Haiku 5.5 and Sonnet 5.5 are used (user decision 04-Dec-2026; Opus removed). An unknown model is costed at the
+# Sonnet rate, the most expensive model in use, so the budget cap errs on the safe side.
+PRICE_INR_PER_MTOK = {"claude-haiku-5-5": (8.4, 42), "claude-sonnet-5-5": (168, 840)}
+UNKNOWN_MODEL_PRICE_INR_PER_MTOK = PRICE_INR_PER_MTOK["claude-sonnet-5-5"]
 PROVIDER_GATEWAY, PROVIDER_FIXTURE = "litellm", "fixture"
 MAX_TOOL_ROUNDS = 4
 MAX_TOOL_DENIALS = 2
@@ -83,7 +85,7 @@ def _budget_inr(db: Session) -> Decimal:
 def _cost_inr(model: str, tokens: tuple[int, int], cost_usd: float | None) -> Decimal:
     if cost_usd is not None and cost_usd > 0:
         return Decimal(str(cost_usd)) * Decimal(str(get_settings().usd_inr_rate))
-    pin, pout = PRICE_INR_PER_MTOK.get(model, (336, 1680))
+    pin, pout = PRICE_INR_PER_MTOK.get(model, UNKNOWN_MODEL_PRICE_INR_PER_MTOK)
     return (Decimal(tokens[0]) * Decimal(str(pin)) + Decimal(tokens[1]) * Decimal(str(pout))) / Decimal(1_000_000)
 
 

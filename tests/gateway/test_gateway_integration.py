@@ -109,9 +109,9 @@ def test_aliases_resolve_to_the_configured_claude_models(gw):
                               output_format=SCHEMA)
         got[alias] = res.model
         assert json.loads(res.text) == {"label": "a"} and res.input_tokens > 0 and res.call_id and res.cost_usd > 0
-    assert got == {"fast-model": "claude-haiku-5-5", "standard-model": "claude-sonnet-5-5", "reasoning-model": "claude-opus-5-5"}
+    assert got == {"fast-model": "claude-haiku-5-5", "standard-model": "claude-sonnet-5-5", "reasoning-model": "claude-sonnet-5-5"}
     sent = upstream()
-    assert [r["body"]["model"] for r in sent] == ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"]
+    assert [r["body"]["model"] for r in sent] == ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-sonnet-5-5"]
     for r in sent:
         assert r["body"]["output_config"] == {"format": SCHEMA}  # structured output forwarded unchanged
         assert "litellm_metadata" not in r["body"] and "metadata" not in r["body"]  # attribution stays in the gateway
