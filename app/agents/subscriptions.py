@@ -28,19 +28,36 @@ def shortage_to_procurement(db: Session, ev: Event) -> None:
 
 @subscribe("order.confirmed")
 def confirm_demand(db: Session, ev: Event) -> None:
-    """OQ-12: confirmed order turns provisional material demand into confirmed demand; unlocks selection/PO."""
+    """OQ-12: confirmed order turns provisional material demand into confirmed demand; unlocks selection/PO.
+
+    Only rows whose demand_ref is this enquiry change, and only from 'provisional' (a cancelled demand stays cancelled).
+    One notification per PR, raised from the PR itself, so a PR can never be linked to another order's confirmation.
+    Safe to run again (redelivery after a failed dispatch): already-confirmed rows are left alone and notifications dedupe.
+    """
     ref = ev.data.get("enquiry_id")
-    n = 0
-    for s in db.execute(select(MaterialShortage).where(MaterialShortage.demand_ref == ref)).scalars():
+    if not ref:
+        audit.record(db, "system", "demand.confirm_skipped", "event", ev.id, {"reason": "order.confirmed without enquiry_id"})
+        return
+    sales_order = ev.data.get("sales_order")
+    shortages = [s for s in db.execute(select(MaterialShortage).where(MaterialShortage.demand_ref == ref)).scalars()
+                 if s.demand_status == "provisional"]
+    for s in shortages:
         s.demand_status = "confirmed"
-        n += 1
-    for pr in db.execute(select(PurchaseRequisition).where(PurchaseRequisition.demand_ref == ref)).scalars():
+    prs = [pr for pr in db.execute(select(PurchaseRequisition).where(PurchaseRequisition.demand_ref == ref)
+                                   .order_by(PurchaseRequisition.id)).scalars() if pr.demand_status == "provisional"]
+    for pr in prs:
         pr.demand_status = "confirmed"
-    for req in db.execute(select(ProcurementRequirement).where(ProcurementRequirement.demand_ref == ref)).scalars():
-        req.demand_type = "confirmed"
-        notifications.notify(db, role="purchase_manager", kind="demand_confirmed", title=f"{pr.id}: demand confirmed by {ev.data.get('sales_order')}",
+        notifications.notify(db, role="purchase_manager", kind="demand_confirmed",
+                             title=f"{pr.id}: demand confirmed by {sales_order or ref}",
                              link=f"/procurement/requisitions/{pr.id}", dedupe_key=f"dc|{pr.id}")
-    audit.record(db, "system", "demand.confirmed", "enquiry", ref, {"shortages": n, "sales_order": ev.data.get("sales_order")})
+    reqs = [r for r in db.execute(select(ProcurementRequirement).where(ProcurementRequirement.demand_ref == ref)).scalars()
+            if r.demand_type == "provisional"]
+    for req in reqs:
+        req.demand_type = "confirmed"
+    if shortages or prs or reqs:
+        audit.record(db, "system", "demand.confirmed", "enquiry", ref,
+                     {"shortages": [s.id for s in shortages], "prs": [p.id for p in prs], "requirements": [r.id for r in reqs],
+                      "sales_order": sales_order})
     workflow.signal(db, f"demand.confirmed:{ref}", ev.data)
 
 
