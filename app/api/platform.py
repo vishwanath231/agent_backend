@@ -159,7 +159,7 @@ def artifact(aid: str, user: User = Depends(current_user), db: Session = Depends
             raise NotFound("artifact not found")
     elif art.kind == "quotation_pdf" and not can(user, "sales.read"):
         raise NotFound("artifact not found")
-    elif art.kind in {"po_pdf", "rfq_pdf"} and not can(user, "procurement.read"):
+    elif art.kind in {"po_pdf", "rfq_pdf", "sq_review_evidence"} and not can(user, "procurement.read"):
         raise NotFound("artifact not found")
     # Attachments are served as downloads, never rendered inline (untrusted content).
     return Response(data, media_type="application/octet-stream", headers={"Content-Disposition": f'attachment; filename="{art.filename}"',

@@ -201,7 +201,12 @@ def test_multiline_excel_with_line_specific_charges_is_ranked_with_flag(login, m
 
 
 # ------------------------------------------------------------------ no bypass through manual API paths
-def test_review_patch_cannot_clear_guard_without_explicit_resolution(login):
+def _evidence(text: str, name: str = "supplier-clarification.txt", ctype: str = "text/plain") -> dict:
+    return {"filename": name, "content_type": ctype, "content_b64": b64(text.encode())}
+
+
+def test_review_patch_cannot_clear_guard_without_evidence_backed_resolution(login):
+    """SQ0/2 (KL-01 closed): a note alone never clears a guard reason; corrected commercial evidence does, audited."""
     pe, pm, rfq = _open_rfq(login)
     q = _quote(pe, NILGIRI, rfq["id"], _with((None, "Special discount: 2% on unit price")))
     r = pe.patch(f"/api/v1/procurement/supplier-quotations/{q['id']}", json={"payment_terms": "30 days credit", "note": "checked"},
@@ -209,25 +214,34 @@ def test_review_patch_cannot_clear_guard_without_explicit_resolution(login):
     assert r.status_code == 200 and r.json()["status"] == "conflict" and "DISCOUNT_UNSUPPORTED" in _codes(r.json())
     q = r.json()
     fp = next(c["fingerprint"] for c in q["conflicts"] if c.get("code") == "DISCOUNT_UNSUPPORTED")
-    r = pe.patch(f"/api/v1/procurement/supplier-quotations/{q['id']}", json={"resolve": [fp], "note": ""},
-                 headers={"If-Match": str(q["row_version"])})
-    assert r.status_code == 422  # a resolution needs a reason
-    # the reviewer enters the net rate (279 less 2 % = 273.42) and records why: a human commercial decision, audited
-    r = pe.patch(f"/api/v1/procurement/supplier-quotations/{q['id']}",
-                 json={"unit_price": "273.42", "total": "34072.00", "tax_amount": "5230.00", "resolve": [fp],
-                       "note": "net rate after the 2% discount confirmed with supplier by phone"},
-                 headers={"If-Match": str(q["row_version"])})
+    url, hdr = f"/api/v1/procurement/supplier-quotations/{q['id']}", {"If-Match": str(q["row_version"])}
+    r = pe.patch(url, json={"resolve": [fp], "note": ""}, headers=hdr)
+    assert r.status_code == 422 and r.json()["code"] == "REASON_REQUIRED"
+    # the pre-SQ0/2 path: corrected values and a reasoned note, but no evidence -> refused, nothing changes
+    corrected = {"unit_price": "273.42", "total": "34072.00", "tax_amount": "5230.00"}
+    r = pe.patch(url, json={**corrected, "resolve": [fp], "note": "net rate after the 2% discount confirmed with supplier by phone"},
+                 headers=hdr)
+    assert r.status_code == 422 and r.json()["code"] == "EVIDENCE_REQUIRED", r.text
+    same = pe.get(url).json()
+    assert same["status"] == "conflict" and Decimal(same["unit_price"]) == Decimal("279") and same["row_version"] == q["row_version"]
+    # with the supplier's written clarification stating the net values: resolved, bound to the values, audited
+    ev = _evidence("Nilgiri Alloys - clarification to our offer\nNet unit price after the 2% special discount: 273.42 per kg\n"
+                   "GST: 5230.00\nRevised total: 34072.00\n")
+    r = pe.patch(url, json={**corrected, "resolve": [fp], "evidence": ev,
+                            "note": "net rate after the 2% discount, confirmed in writing by the supplier"}, headers=hdr)
     assert r.status_code == 200, r.text
     q = r.json()
     assert q["status"] == "accepted_for_comparison" and not _codes(q)
     res = next(c for c in q["conflicts"] if c.get("code") == "DISCOUNT_UNSUPPORTED")["resolved"]
-    assert res["by"] and "2% discount" in res["note"]
+    assert res["kind"] == "corrected_evidence" and res["by"] and "2% discount" in res["note"]
+    assert res["evidence"]["artifact_id"] and res["corrected"]["unit_price"] == "273.42" and res["values_hash"]
     from app.db import SessionLocal
     from app.models.platform import AuditLog
 
     with SessionLocal() as db:
-        assert db.execute(select(AuditLog).where(AuditLog.action == "supplier_quotation.review_resolved",
-                                                 AuditLog.entity_id == q["id"])).scalars().first()
+        log = db.execute(select(AuditLog).where(AuditLog.action == "supplier_quotation.review_resolved",
+                                                AuditLog.entity_id == q["id"])).scalars().first()
+        assert log is not None and log.details["evidence"]["artifact_id"] == res["evidence"]["artifact_id"]
 
 
 def _legacy_accept(sq_id: str) -> None:

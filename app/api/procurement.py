@@ -18,7 +18,7 @@ from app.core.money import D
 from app.core.timeutil import now
 from app.db import get_db
 from app.models.master import Item, MaterialShortage
-from app.models.platform import MailMessage, User, Workflow
+from app.models.platform import Artifact, MailMessage, User, Workflow
 from app.models.procurement import (
     Comparison, DelayRecord, PoConfirmation, PurchaseHistory, PurchaseOrder, PurchaseRequisition, PrLine, QualityIncident, Rfq,
     RfqSupplier, Supplier, SupplierFollowup, SupplierItem, SupplierQuotation,
@@ -310,13 +310,55 @@ class SqPatch(BaseModel):
     spec_match: str | None = None
     spec_deviation: str | None = None
     uom: str | None = None
-    resolve: list[str] = []  # SQ-0 review-reason fingerprints the reviewer resolves; needs a note
+    # SQ-0 (SQ0/2): review-reason fingerprints to resolve. A resolution needs `evidence` (the supplier's corrected or
+    # clarifying document), the corrected values the reason's code requires, each found in that document, and a note.
+    resolve: list[str] = []
+    evidence: EvidenceIn | None = None
     note: str
+
+
+class EvidenceIn(BaseModel):
+    filename: str
+    content_type: str = "application/octet-stream"
+    content_b64: str
+
+
+SqPatch.model_rebuild()
+
+
+def _resolution_evidence(db: Session, q: SupplierQuotation, body: SqPatch, corrected: dict) -> tuple[bytes, str]:
+    """Validates an SQ-0 resolution request before anything changes. Returns (evidence bytes, evidence sha256)."""
+    import base64
+    import binascii
+    import hashlib
+
+    if len(body.note.strip()) < 5:
+        raise Invalid("a resolution needs a reason (note of at least 5 characters)", code="REASON_REQUIRED")
+    if body.evidence is None:
+        raise Invalid("a resolution needs corrected commercial evidence (upload the supplier's document); a note alone "
+                      "is not accepted", code="EVIDENCE_REQUIRED")
+    try:
+        data = base64.b64decode(body.evidence.content_b64, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise Invalid("evidence is not valid base64", code="EVIDENCE_UNREADABLE") from exc
+    text = quote_guard.evidence_text(body.evidence.filename, data)
+    stype, src, src_body = quote_guard.source_of(db, q)
+    src_sha = None
+    if q.source_artifact_id:
+        art = db.get(Artifact, q.source_artifact_id)
+        src_sha = art.sha256 if art else None
+    rfq = db.get(Rfq, q.rfq_id) if q.rfq_id else None
+    sha = hashlib.sha256(data).hexdigest()
+    quote_guard.validate_resolution(q, body.resolve, corrected, text, source_text=src + "\n" + (src_body or ""),
+                                    evidence_sha=sha, source_sha=src_sha, rfq_qty=rfq.qty if rfq else None,
+                                    rfq_uom=rfq.uom if rfq else None)
+    return data, sha
 
 
 @router.patch("/supplier-quotations/{sqid}")
 def review_sq(sqid: str, body: SqPatch, request: Request, user: User = Depends(require("procurement.write")), db: Session = Depends(get_db)):
-    """Human review queue (parse failure / conflict): corrected values are attributed to the reviewer and re-checked."""
+    """Human review queue (parse failure / conflict): corrected values are attributed to the reviewer and re-checked.
+    SQ-0 reasons are resolved only with corrected commercial evidence (SQ0/2); a value edit never clears them."""
     q = db.get(SupplierQuotation, sqid)
     if q is None:
         raise NotFound("quotation not found")
@@ -328,9 +370,17 @@ def review_sq(sqid: str, body: SqPatch, request: Request, user: User = Depends(r
     if frozen:
         raise Conflict(f"{q.id} is selected in {frozen.id} ({frozen.status}); reject the selection before changing it",
                        code="QUOTE_FROZEN")
-    if body.resolve and not body.note.strip():
-        raise Invalid("a resolution needs a reason (note)", code="REASON_REQUIRED")
-    ch = body.model_dump(exclude_none=True, exclude={"note", "resolve"}, mode="json")
+    if body.evidence is not None and not body.resolve:
+        raise Invalid("evidence belongs to a resolution: select the review reasons it resolves", code="RESOLVE_REQUIRED")
+    ch = body.model_dump(exclude_none=True, exclude={"note", "resolve", "evidence"}, mode="json")
+    corrected = {k: v for k, v in ch.items() if k in quote_guard.COMMERCIAL_FIELDS}
+    evidence = None
+    if body.resolve:  # validate everything before any value changes (422 leaves the quotation untouched)
+        data, _sha = _resolution_evidence(db, q, body, corrected)
+        art = artifacts.put(db, data, kind="sq_review_evidence", filename=body.evidence.filename,
+                            content_type=body.evidence.content_type, entity_type="supplier_quotation", entity_id=q.id,
+                            party_id=q.supplier_id, classification="supplier", actor=user.id)
+        evidence = {"artifact_id": art.id, "sha256": art.sha256, "filename": art.filename}
     for k, v in ch.items():
         if k in {"unit_price", "qty", "freight", "other_charges", "tax_amount", "total"}:
             setattr(q, k, D(v))
@@ -338,14 +388,16 @@ def review_sq(sqid: str, body: SqPatch, request: Request, user: User = Depends(r
             q.valid_until = date.fromisoformat(v)
         else:
             setattr(q, k, v)
-        q.field_sources = {**q.field_sources, k: f"entered by {user.id}: {body.note}"}
+        src = f" (evidence {evidence['artifact_id']})" if evidence and k in corrected else ""
+        q.field_sources = {**q.field_sources, k: f"entered by {user.id}{src}: {body.note}"}
     cd, adv = service.credit_days_of(q.payment_terms)
     q.credit_days = cd
     conflicts = service.footing(db, q)
     lc, comps, gaps = service.landed(db, q)
     q.landed_unit_cost, q.landed_components = lc, comps
     q.conflicts = conflicts + [c for c in q.conflicts or [] if quote_guard.is_guard(c)]  # guard reasons survive a review
-    resolved = quote_guard.resolve(q, body.resolve, user.id, body.note, now()) if body.resolve else []
+    resolved = (quote_guard.resolve(q, body.resolve, user.id, body.note, now(), evidence=evidence, corrected=corrected)
+                if body.resolve else [])
     q.missing_fields = gaps + ([] if q.spec_match else ["spec_match"]) + [f for f in q.missing_fields or [] if f == "line_item"]
     q.status = "received"  # recomputed below; the guard can only add reasons, never clear them
     blocking = quote_guard.apply(db, q, user.id, why="review")
@@ -354,7 +406,9 @@ def review_sq(sqid: str, body: SqPatch, request: Request, user: User = Depends(r
     q.row_version += 1
     if resolved:
         audit.record(db, user.id, "supplier_quotation.review_resolved", "supplier_quotation", q.id,
-                     {"codes": resolved, "fingerprints": body.resolve, "note": body.note, "guard": quote_guard.GUARD})
+                     {"codes": resolved, "fingerprints": body.resolve, "note": body.note, "guard": quote_guard.GUARD,
+                      "kind": "corrected_evidence", "evidence": evidence, "corrected": corrected,
+                      "values_hash": quote_guard.values_hash(q)})
     audit.record(db, user.id, "supplier_quotation.reviewed", "supplier_quotation", q.id,
                  {"changes": ch, "note": body.note, "status": q.status, "open_review_reasons": quote_guard.codes(blocking)})
     db.commit()

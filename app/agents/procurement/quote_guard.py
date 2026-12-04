@@ -8,9 +8,20 @@ invents no commercial rule: it never applies a discount, allocates a charge or c
 "comparable as extracted" vs "needs review".
 
 Reasons are stored in the existing `supplier_quotations.conflicts` list (no migration):
-    {"field", "values", "note", "code", "blocking", "guard", "locator", "fingerprint", ["resolved": {by, at, note}]}
-A reviewer clears a reason only by an explicit, reasoned resolution (PATCH .../supplier-quotations/{id} `resolve`), which is
-audited. A resolution stays bound to the reason's fingerprint (code + evidence text); new evidence raises a new reason.
+    {"field", "values", "note", "code", "blocking", "guard", "locator", "fingerprint",
+     ["resolved": {...}], ["void_resolutions": [...]], ["carried": true]}
+
+SQ0/2 (05-Dec-2026, owner-approved hardening of KL-01):
+- A raised blocking reason is sticky: it stays on the quotation until it is resolved, even when a later re-check would no
+  longer derive it (for example after a reviewer edits the quantity or the unit). Only a new supplier quotation
+  (supersede) starts from a fresh assessment.
+- A reason is resolved only with corrected commercial evidence (PATCH .../supplier-quotations/{id} `resolve` + `evidence`):
+  an uploaded document that is not the quotation's own source, the corrected values the reason's code requires
+  (REQUIRED_CORRECTIONS), each corrected number found in that document, and a reasoned note. A note alone is refused.
+- A resolution is bound to a hash of the quotation's commercial values (`values_hash`). Any later change of those values
+  voids it (kept under `void_resolutions` and audited) and the quotation is blocked again. Note-only resolutions recorded
+  before SQ0/2 are void.
+- Authorised exclusion of a quotation from a comparison is business decision Q-14 (not approved): not available.
 
 Known limits (keyword detection): see supplier-quotation-enhancement-design.md §7.1. False positives only cost a review.
 """
@@ -23,7 +34,7 @@ from decimal import Decimal, InvalidOperation
 
 from sqlalchemy.orm import Session
 
-GUARD = "SQ0/1"
+GUARD = "SQ0/2"
 
 DISCOUNT = "DISCOUNT_UNSUPPORTED"
 SHARED = "SHARED_CHARGE_UNALLOCATED"
@@ -286,6 +297,58 @@ def unresolved_blocking(conflicts: list | None) -> list[dict]:
     return [c for c in conflicts or [] if is_guard(c) and c.get("blocking") and not c.get("resolved")]
 
 
+# The commercial values a resolution is bound to. Changing any of them after a resolution voids it.
+COMMERCIAL_FIELDS = ("unit_price", "qty", "uom", "currency", "freight", "other_charges", "tax_amount", "total")
+NUMERIC_FIELDS = ("unit_price", "qty", "freight", "other_charges", "tax_amount", "total")
+
+# What a reviewer must correct, per reason code, when resolving it with evidence (fields of the review PATCH).
+# The guard invents no commercial rule: the corrected values come from the supplier's own written evidence.
+REQUIRED_CORRECTIONS: dict[str, tuple[str, ...]] = {
+    DISCOUNT: ("unit_price",),  # the net price payable, as stated by the supplier
+    UOM: ("uom", "unit_price"),  # price restated by the supplier in the RFQ unit (no conversion factor is approved, Q-10)
+    QTY: ("qty", "unit_price"),  # price restated by the supplier for the RFQ quantity (Q-6)
+}
+
+
+def required_corrections(reason: dict) -> tuple[str, ...]:
+    """Fields a resolution of this reason must correct. Charge reasons need the charge field they concern."""
+    code = reason.get("code")
+    if code in REQUIRED_CORRECTIONS:
+        return REQUIRED_CORRECTIONS[code]
+    if code in (SHARED, CHARGE):
+        f = reason.get("field")
+        return (f,) if f in ("freight", "other_charges") else ("unit_price", "total")
+    return ("unit_price",)
+
+
+def _canon(v) -> str:
+    if v is None:
+        return ""
+    try:
+        return str(Decimal(str(v)).normalize())
+    except InvalidOperation:
+        return str(v).strip().lower()
+
+
+def values_hash(sq) -> str:
+    """SHA-256 over the quotation's commercial values (normalised). Works on a model row or a dict."""
+    def get(k):
+        return sq.get(k) if isinstance(sq, dict) else getattr(sq, k, None)
+    return hashlib.sha256("|".join(f"{k}={_canon(get(k))}" for k in COMMERCIAL_FIELDS).encode()).hexdigest()
+
+
+def resolution_valid(res: dict | None, vhash: str) -> bool:
+    """A resolution counts only if it carries corrected evidence and the values are unchanged since."""
+    return bool(isinstance(res, dict) and res.get("kind") == "corrected_evidence"
+                and (res.get("evidence") or {}).get("artifact_id") and res.get("values_hash") == vhash)
+
+
+def _void_reason(res: dict, vhash: str) -> str:
+    if res.get("kind") != "corrected_evidence" or not (res.get("evidence") or {}).get("artifact_id"):
+        return "resolution without corrected commercial evidence is not accepted (SQ0/2)"
+    return "commercial values changed after the resolution"
+
+
 def _assess_sq(db: Session, sq, source: tuple[str, str, str | None] | None = None) -> list[dict]:
     from app.models.master import Item
     from app.models.procurement import Rfq
@@ -299,32 +362,59 @@ def _assess_sq(db: Session, sq, source: tuple[str, str, str | None] | None = Non
                   missing_fields=sq.missing_fields)
 
 
-def merge(old: list | None, fresh: list[dict]) -> list[dict]:
-    """Non-guard conflicts kept; guard reasons replaced by the fresh set, carrying a resolution with the same fingerprint."""
-    resolved = {c["fingerprint"]: c["resolved"] for c in old or [] if is_guard(c) and c.get("resolved")}
-    kept = [c for c in old or [] if not is_guard(c)]
-    out = []
+def merge(old: list | None, fresh: list[dict], vhash: str | None = None) -> list[dict]:
+    """Non-guard conflicts kept. Guard reasons = the fresh set plus every earlier BLOCKING reason not derived again
+    (sticky, marked `carried`). A stored resolution stays on the reason with the same fingerprint only while it is valid
+    for `vhash` (None = keep as is); otherwise it moves to `void_resolutions`. History is never dropped. Pure function."""
+    old = old or []
+    prior = {c["fingerprint"]: c for c in old if is_guard(c) and c.get("fingerprint")}
+    kept = [c for c in old if not is_guard(c)]
+    out: list[dict] = []
+    seen = set()
     for r in fresh:
-        r = dict(r)
-        if r["fingerprint"] in resolved:
-            r["resolved"] = resolved[r["fingerprint"]]
-        out.append(r)
+        seen.add(r["fingerprint"])
+        out.append(dict(r))
+    for fp, c in prior.items():  # sticky: a blocking reason raised once is never dropped silently
+        if fp not in seen and c.get("blocking"):
+            out.append({k: v for k, v in c.items() if k not in ("resolved", "void_resolutions")} | {"carried": True})
+    for r in out:
+        p = prior.get(r["fingerprint"], {})
+        voids = list(p.get("void_resolutions") or [])
+        res = p.get("resolved")
+        if res:
+            if vhash is None or resolution_valid(res, vhash):
+                r["resolved"] = res
+            else:
+                voids.append({**res, "voided": _void_reason(res, vhash)})
+        if voids:
+            r["void_resolutions"] = voids
     return kept + out
 
 
 def check(db: Session, sq) -> list[dict]:
     """Read-only revalidation: unresolved blocking reasons of the quotation as it stands now. Never mutates."""
-    return unresolved_blocking(merge(sq.conflicts, _assess_sq(db, sq)))
+    return unresolved_blocking(merge(sq.conflicts, _assess_sq(db, sq), values_hash(sq)))
+
+
+def _void_count(conflicts: list | None) -> int:
+    return sum(len(c.get("void_resolutions") or []) for c in conflicts or [] if is_guard(c))
 
 
 def apply(db: Session, sq, actor: str, *, source: tuple[str, str, str | None] | None = None, why: str = "extraction") -> list[dict]:
     """Revalidate and store the guard reasons on the quotation. A newly blocked quotation goes to `conflict`, is audited
-    and queued for human review. Returns the unresolved blocking reasons."""
+    and queued for human review. A voided resolution is audited. Returns the unresolved blocking reasons."""
     from app.platform import audit
 
     before = unresolved_blocking(sq.conflicts)
-    sq.conflicts = merge(sq.conflicts, _assess_sq(db, sq, source))
+    voids_before = _void_count(sq.conflicts)
+    sq.conflicts = merge(sq.conflicts, _assess_sq(db, sq, source), values_hash(sq))
     blocking = unresolved_blocking(sq.conflicts)
+    if _void_count(sq.conflicts) > voids_before:
+        audit.record(db, actor, "supplier_quotation.resolution_voided", "supplier_quotation", sq.id,
+                     {"guard": GUARD, "why": why, "count": _void_count(sq.conflicts) - voids_before,
+                      "open_codes": sorted({c["code"] for c in blocking}),
+                      "reasons": sorted({v["voided"] for c in sq.conflicts if is_guard(c)
+                                         for v in (c.get("void_resolutions") or [])})})
     new_codes = {c["fingerprint"] for c in blocking} - {c["fingerprint"] for c in before}
     if blocking and sq.status not in {"conflict", "parse_failed", "superseded"}:
         prev = sq.status
@@ -339,25 +429,123 @@ def apply(db: Session, sq, actor: str, *, source: tuple[str, str, str | None] | 
     return blocking
 
 
-def resolve(sq, fingerprints: list[str], user_id: str, note: str, at: datetime) -> list[str]:
-    """Mark guard reasons resolved by a reviewer (explicit, reasoned). Returns the codes resolved; unknown ids raise."""
-    from app.core.errors import Invalid
+# ------------------------------------------------------------------ resolution with corrected commercial evidence
+EVIDENCE_TYPES = {".pdf": "pdf", ".xlsx": "xlsx", ".txt": "text", ".eml": "text"}
+EVIDENCE_MAX_BYTES = 10 * 1024 * 1024
 
-    if not (note or "").strip():
-        raise Invalid("a resolution needs a reason (note)", code="REASON_REQUIRED")
-    by_fp = {c.get("fingerprint"): c for c in sq.conflicts or [] if is_guard(c)}
+
+def evidence_text(filename: str, data: bytes) -> str:
+    """Text of an uploaded evidence document (pdf with a text layer, xlsx, txt, eml). Raises Invalid when unreadable.
+    The content is untrusted data: it is only searched for the corrected numbers, never interpreted."""
+    from app.core.errors import Invalid, ToolError
+    from app.platform import documents
+
+    ext = ("." + filename.rsplit(".", 1)[-1].lower()) if "." in (filename or "") else ""
+    kind = EVIDENCE_TYPES.get(ext)
+    if kind is None:
+        raise Invalid(f"evidence must be one of {', '.join(sorted(EVIDENCE_TYPES))}", code="EVIDENCE_TYPE")
+    if not data or len(data) > EVIDENCE_MAX_BYTES:
+        raise Invalid("evidence is empty or larger than 10 MB", code="EVIDENCE_UNREADABLE")
+    try:
+        if kind == "pdf":
+            text = "\n".join(documents.pdf_text(data))
+        elif kind == "xlsx":
+            text = "\n".join(f"{loc} {v}" for loc, v in documents.xlsx_cells(data))
+        else:
+            text = data.decode("utf-8", errors="replace")
+    except ToolError as exc:
+        raise Invalid(f"evidence could not be read: {exc}", code="EVIDENCE_UNREADABLE") from exc
+    if not text.strip():
+        raise Invalid("evidence has no readable text", code="EVIDENCE_UNREADABLE")
+    return text
+
+
+def _unit_in(text: str, unit: str | None) -> bool:
+    want = norm_unit(unit)
+    if not want:
+        return False
+    return any(norm_unit(m.group(0)) == want for m in re.finditer(r"\b(?:" + _UNIT_ALT + r")\b", text, re.I))
+
+
+def validate_resolution(sq, fingerprints: list[str], corrected: dict, evidence: str, *, source_text: str,
+                        evidence_sha: str, source_sha: str | None, rfq_qty, rfq_uom: str | None) -> list[dict]:
+    """Checks a requested resolution before anything is stored. Returns the reasons to resolve. Raises Invalid with
+    UNKNOWN_REASON, EVIDENCE_IS_SOURCE, CORRECTION_REQUIRED, CORRECTION_NOT_RFQ_BASIS or EVIDENCE_MISMATCH."""
+    from app.core.errors import Invalid
+    from app.platform.grounding import grounded
+
+    by_fp = {c.get("fingerprint"): c for c in sq.conflicts or [] if is_guard(c) and c.get("blocking")}
     unknown = [f for f in fingerprints if f not in by_fp]
     if unknown:
-        raise Invalid(f"unknown review reason(s): {unknown}", code="UNKNOWN_REASON")
+        raise Invalid(f"unknown or non-blocking review reason(s): {unknown}", code="UNKNOWN_REASON")
+    if (source_sha and evidence_sha == source_sha) or (source_text.strip() and evidence.strip() == source_text.strip()):
+        raise Invalid("the evidence is the quotation's own source document; upload the supplier's corrected or "
+                      "clarifying document", code="EVIDENCE_IS_SOURCE")
+    reasons = [by_fp[f] for f in fingerprints]
+    need = sorted({f for r in reasons for f in required_corrections(r)})
+    missing = [f for f in need if corrected.get(f) in (None, "")]
+    if missing:
+        raise Invalid(f"resolving {codes(reasons)} needs corrected values for: {', '.join(missing)}",
+                      code="CORRECTION_REQUIRED")
+    if "uom" in need and norm_unit(corrected.get("uom")) != norm_unit(rfq_uom):
+        raise Invalid(f"the corrected unit must be the RFQ unit '{rfq_uom}' (no conversion factor is approved, Q-10)",
+                      code="CORRECTION_NOT_RFQ_BASIS")
+    if "qty" in need and rfq_qty is not None:
+        try:
+            same = Decimal(str(corrected.get("qty"))) == Decimal(str(rfq_qty))
+        except InvalidOperation:
+            same = False
+        if not same:
+            raise Invalid(f"the corrected quantity must be the RFQ quantity {rfq_qty} (Q-6)", code="CORRECTION_NOT_RFQ_BASIS")
+    not_found = []
+    for k, v in corrected.items():  # every corrected number of a resolution must be stated in a document
+        if k not in NUMERIC_FIELDS:
+            continue
+        if k in need:
+            if not grounded(v, evidence):  # the values the reason concerns: in the new evidence
+                not_found.append(k)
+        elif not (grounded(v, evidence) or grounded(v, source_text)):  # other corrections: evidence or source
+            not_found.append(k)
+    if "uom" in need and not _unit_in(evidence, corrected.get("uom")):
+        not_found.append("uom")
+    if not_found:
+        raise Invalid(f"corrected values not found in the evidence document: {', '.join(sorted(set(not_found)))}",
+                      code="EVIDENCE_MISMATCH")
+    return reasons
+
+
+def resolve(sq, fingerprints: list[str], user_id: str, note: str, at: datetime, *, evidence: dict | None = None,
+            corrected: dict | None = None) -> list[str]:
+    """Mark guard reasons resolved with corrected commercial evidence. Call AFTER the corrected values are set on `sq`
+    and validate_resolution() passed: the resolution is bound to the values as they are now. Returns the codes."""
+    from app.core.errors import Invalid
+
+    if len((note or "").strip()) < 5:
+        raise Invalid("a resolution needs a reason (note of at least 5 characters)", code="REASON_REQUIRED")
+    if not evidence or not evidence.get("artifact_id"):
+        raise Invalid("a resolution needs corrected commercial evidence (upload the supplier's document); a note alone "
+                      "is not accepted", code="EVIDENCE_REQUIRED")
+    vhash = values_hash(sq)
     out = []
     new = []
     for c in sq.conflicts or []:
         if is_guard(c) and c.get("fingerprint") in fingerprints and c.get("blocking"):
-            c = {**c, "resolved": {"by": user_id, "at": at.isoformat(), "note": note.strip()}}
+            c = {**c, "resolved": {"kind": "corrected_evidence", "by": user_id, "at": at.isoformat(), "note": note.strip(),
+                                   "evidence": evidence, "corrected": dict(corrected or {}), "values_hash": vhash,
+                                   "guard": GUARD}}
             out.append(c["code"])
         new.append(c)
     sq.conflicts = new
     return out
+
+
+def resolutions(sq) -> list[dict]:
+    """Valid resolutions of a quotation, for approval packages (who resolved what, with which evidence)."""
+    vh = values_hash(sq)
+    return [{"code": c["code"], "by": c["resolved"].get("by"), "at": c["resolved"].get("at"),
+             "note": c["resolved"].get("note"), "evidence": c["resolved"].get("evidence"),
+             "corrected": c["resolved"].get("corrected")}
+            for c in sq.conflicts or [] if is_guard(c) and c.get("resolved") and resolution_valid(c["resolved"], vh)]
 
 
 def codes(reasons: list[dict]) -> str:

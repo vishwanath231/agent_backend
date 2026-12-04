@@ -497,7 +497,8 @@ def selection_package(db, c: Comparison, row) -> dict:
         or [{"code": "OK", "detail": "recommended, approved supplier"}],
         "5_evidence": {"rows": [{"supplier": r.supplier_id, "score": str(r.total_score), "eligible": r.eligible, "cols": r.columns}
                                 for r in rows], "weights": c.weights, "reasons": c.recommendation_reasons},
-        "6_gaps_and_risks": {"risk_flags": row.risk_flags, "demand_status": pr.demand_status},
+        "6_gaps_and_risks": {"risk_flags": row.risk_flags, "demand_status": pr.demand_status,
+                             "review_resolutions": quote_guard.resolutions(db.get(SupplierQuotation, row.supplier_quotation_id))},
         "7_alternatives": [{"supplier": r.supplier_id, "score": str(r.total_score)} for r in rows if r.id != row.id],
         "8_recipients": {"supplier": row.supplier_id},
         "9_effect_of_approval": "PO draft is generated from this selection (PR-BR-08); AP-PO-ISSUE still required",
