@@ -429,7 +429,7 @@ def followup_draft(ctx: Ctx) -> Envelope:
         f.draft_body = skills.render(db, AG, "SKL-SA-06", tpl, values)
     f.status = "drafted"
     notifications.notify(db, user_id=f.owner_user_id, role=None if f.owner_user_id else "sales_exec", kind="followup_due",
-                         title=f"Follow-up {f.kind} due for {q.id}", link="/sales/followups", dedupe_key=f"fup|{f.id}")
+                         title=f"Follow-up {f.kind} due for {q.id}", link=f"/sales/followups/{f.id}", dedupe_key=f"fup|{f.id}")
     return ok(AG, ctx.capability, f"follow-up {f.id} drafted", {"followup_id": f.id, "quotation_id": q.id},
               next_actions=[NextAction(action="review_and_send", owner=f.owner_user_id)])
 

@@ -162,7 +162,7 @@ Source: `docs/review/` (analysis only; no code changed). Decisions are PROPOSED 
 | PR-FR-23, PR-FR-24 step 5, SLA, daily summary, OUT-SA-09/11, agent health, finance audit | ADD MISSING | `docs/review/missing-requirements.md` M-01…M-12 |
 | All other SA-FR / PR-FR | KEEP | See `docs/review/feature-validation-matrix.md` |
 | MCP-01…06 (ID §15.7) | DEFER | Not built; no consumer |
-| PROPOSED Operations & cost screen | MERGE | Into Agent monitor "AI usage" tab |
+| PROPOSED Operations & cost screen | KEEP (restored, ADR-022) | Own screen `/platform/operations` under Admin (`agents.read`): operations overview, cost & usage, gateway, usage history. Stage 3 had merged it into an Agent monitor tab; the user reversed that on 04-Dec-2026. Tests: `tests/test_operations_and_admin.py`, agent-frontend `operations-page.test.tsx`, `e2e/navigation.mock.spec.ts` |
 
 ### Screen traceability after the proposed consolidation
 Each documented screen ID keeps a home; see `docs/review/optimized-navigation.md` §2. UI-SA-03 RFQ list → Enquiries "Open RFQs" view; UI-SA-07 → panel; UI-SA-08 → Quotations "Follow-ups due" view + quotation tab; UI-SA-09 → Activity tabs; UI-PR-02 → Requisitions tab; UI-PR-07 list → RFQ views/tab; UI-PR-08 list → RFQ "Ready to select"; UI-PR-09 → dialog on comparison; UI-PR-12 → PO views; UI-PR-13 → Emails tabs; UI-PR-14 → Agent monitor filter.

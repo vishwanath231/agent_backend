@@ -135,3 +135,35 @@ Branch `feat/stage2-operations` in both repositories, based on Stage 1. Not merg
 | 3.6 UAT control matrix (M-12) | TESTED (automation) / **owner UAT PENDING** | `docs/implementation/uat-control-matrix.md`; 12 new tests in `tests/test_uat_controls.py` |
 
 Not done in Stage 2 (planned items left for later): 2.2 SQL paging of lists, 2.4 order summary/performance reports, 2.5 agent health, 2.6 JOB-10 expiry consistency, 2.7 reminder cadence (S-4), 2.8 items alias, 2.9 sales attachment parsing.
+
+
+## Stage 2 verification and Stage 3 frontend consolidation (04-Dec-2026)
+Branch `feat/stage3-ui-consolidation` in both repositories, based on the merged Stage 2 (PR #3). Not merged or pushed. No migration: Alembic head is still `0016`.
+
+| Item | Status | Notes |
+|---|---|---|
+| 2.6 JOB-10 expiry consistency (SA-BR-03) | TESTED | Pending approvals expire with the quotation, with audit entries (`approvals.expire`) |
+| Daily summary critical alerts (A-S2-SUM-1 revised) | TESTED | P1/P2 is reported unavailable. Open SLA breaches and high-severity events are listed separately; nothing is summed into one "critical" figure |
+| UAT-SA-03, UAT-PR-01 (350 kg), UAT-PR-03 (tax line) | TESTED (automation) / owner UAT PENDING | `tests/test_stage2_gaps.py`. UAT-PR-03 found and fixed a fixture-extractor defect |
+| UAT-SA-08 | Partial by scope | The Master Agent (AG-00) figure is reported unavailable. No AG-00 is built (OQ-23) |
+| Scheduler job tests | TESTED | `tests/test_jobs.py` |
+| JOB-02 notification link | TESTED | Now opens `/sales/followups/{id}`, which the console resolves to the quotation's Follow-ups tab |
+| Stage 3 frontend consolidation | TESTED (unit, Playwright mock, axe) / owner UAT PENDING | agent-frontend: 16 sidebar items (+ dev-only Mail simulator), 36 screen routes, 21 redirects, every screen ID kept. See agent-frontend `docs/route-migration.md` |
+| Operations & Cost restored (PROPOSED-OPS-COST, ADR-022) | TESTED (pytest, unit, Playwright mock, axe) / owner UAT PENDING | Own screen again under Admin (`/platform/operations`): overview, cost & usage, gateway, usage history. New `GET /usage/operations`; `/usage/summary`, `/usage/runs`, `/llm/stats` extended. Provider-billed cost and per-key gateway budgets shown as not available (A-S3-OPS-1). No migration |
+| Admin module visibility (S3-ADM-1, ADR-022) | TESTED | `platform_admin` reads every sales, procurement and approval module; no write, decision, selection, GRN, credit override, cost/margin or financial-policy permission. Margin floor masked by the new `policies.margin_view` |
+
+Still not done:
+- 2.2 SQL paging;
+- 2.4 order summary and performance reports;
+- 2.5 agent health;
+- 2.7 reminder cadence (needs S-4);
+- 2.8 items alias (optional);
+- 2.9 sales attachment parsing.
+
+The revised estimate is in `docs/review/implementation-optimization-plan.md`.
+
+Interim policies are unchanged:
+- Finance/Management financial-policy rights stay PROPOSED.
+- SLA uses only the WF-01 §2.4 targets.
+- Send-window enforcement is off.
+- All owner UAT is PENDING.

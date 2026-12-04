@@ -49,7 +49,7 @@ def gateway(user: User = Depends(require("agents.read")), db: Session = Depends(
 
 
 @router.get("/stats")
-def stats(minutes: int = Query(60, ge=5, le=10080), agent_id: str | None = None,
+def stats(minutes: int = Query(60, ge=5, le=129600), agent_id: str | None = None,  # up to 90 days (Operations & Cost)
           user: User = Depends(require("agents.read")), db: Session = Depends(get_db)):
     since = now() - timedelta(minutes=minutes)
     w = [AgentRun.created_at >= since]
@@ -71,8 +71,10 @@ def stats(minutes: int = Query(60, ge=5, le=10080), agent_id: str | None = None,
     p = db.execute(select(func.percentile_cont(0.5).within_group(AgentRun.latency_ms),
                           func.percentile_cont(0.95).within_group(AgentRun.latency_ms),
                           func.coalesce(func.sum(AgentRun.retries), 0)).where(*w)).one()
+    calls, okc = db.execute(select(func.count(AgentRun.id), func.coalesce(ok, 0)).where(*w)).one()
     return {
         "window_minutes": minutes, "since": since.isoformat(), "agent_id": agent_id,
+        "totals": {"calls": calls, "failed": calls - int(okc)},
         "by_alias": group(AgentRun.model_alias), "by_model": group(AgentRun.model), "by_agent": group(AgentRun.agent_id),
         "errors_by_category": errors,
         "rate_limit_events": int(errors.get("rate_limited", 0)), "backpressure_events": int(errors.get("backpressure", 0)),

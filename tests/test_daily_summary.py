@@ -41,7 +41,10 @@ def test_job08_produces_both_summaries_with_exactly_the_six_sections(login):
     assert rec and rec[0]["type"] == "approval" and rec[0]["action"] == "AP-QUO-SEND"
     risk = s2["pending_tasks"]["sla_risk"]  # approval requested 09:30, 4 h SLA: overdue at 19:00
     assert risk["overdue_count"] == 1 and risk["overdue"][0]["type"] == "approval"
-    assert [a["kind"] for a in s2["critical_alerts"]["items"]] == ["sla_breach"]
+    ca = s2["critical_alerts"]  # P1/P2 is not invented: unavailable, with breaches and events listed separately
+    assert ca["p1_p2"]["count"] is None and "P-01 §5.2" in ca["p1_p2"]["unavailable"]
+    assert [b["type"] for b in ca["open_sla_breaches"]["items"]] == ["approval"] and ca["open_sla_breaches"]["count"] == 1
+    assert ca["high_severity_events"]["count"] == len(ca["high_severity_events"]["items"])
     perf = s2["performance"]
     assert perf["enquiry_extraction_p95_min"]["target"] == "p95 < 15 min" and perf["enquiry_extraction_p95_min"]["sample"] == 1
     assert perf["unapproved_external_sends"]["value"] == 0

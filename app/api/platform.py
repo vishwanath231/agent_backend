@@ -343,12 +343,12 @@ def emergency_stop(body: StopIn, user: User = Depends(require("emergency_stop"))
 
 
 def _policy_view(db: Session, user: User, key: str) -> dict:
-    """Value in force plus version metadata. The margin floor is commercial-confidential: shown to roles that see cost
-    or read the audit log (P-04 §8), masked for the others (e.g. agent operators)."""
+    """Value in force plus version metadata. The margin floor is commercial-confidential: shown only to
+    `policies.margin_view` holders (Sales Head, Finance, Management, Auditor), masked for the others (ADR-022)."""
     row_ = db.get(Policy, key)
     value = policies.get(db, key)
     masked = False
-    if key == "quotation" and not (can(user, "sales.cost_view") or can(user, "audit.read")):
+    if key == "quotation" and not can(user, "policies.margin_view"):
         value = {**value, "min_margin_pct": None}
         masked = True
     perm = "policies.financial_write" if policies.is_financial(key) else "policies.write"
@@ -417,12 +417,27 @@ def policy_versions(key: str, user: User = Depends(require("policies.read")), db
     if key not in _visible_keys():
         raise NotFound("unknown policy")
     items = policies.history(db, key)
-    if key == "quotation" and not (can(user, "sales.cost_view") or can(user, "audit.read")):
+    if key == "quotation" and not can(user, "policies.margin_view"):
         for h in items:
             for f in ("value", "previous_value"):
                 if h[f]:
                     h[f] = {**h[f], "min_margin_pct": None}
     return {"key": key, "items": items, "total": len(items)}
+
+
+def _mask_audit(user: User, items: list[dict]) -> list[dict]:
+    """Policy-change entries carry the old and new values; mask the quotation margin floor for callers without
+    `policies.margin_view`. The stored row and its hash are untouched (the chain is verified server-side)."""
+    if can(user, "policies.margin_view"):
+        return items
+    for it in items:
+        if it.get("entity_type") == "policy" and it.get("entity_id") == "quotation" and isinstance(it.get("details"), dict):
+            d = dict(it["details"])
+            for k, v in d.items():
+                if isinstance(v, dict) and "min_margin_pct" in v:
+                    d[k] = {**v, "min_margin_pct": None}
+            it["details"], it["masked"] = d, True
+    return items
 
 
 @router.get("/audit")
@@ -433,7 +448,7 @@ def audit_log(entity_id: str | None = None, actor: str | None = None, limit: int
         q = q.where(AuditLog.entity_id == entity_id)
     if actor:
         q = q.where(AuditLog.actor == actor)
-    return {"items": rows(db.execute(q).scalars())}
+    return {"items": _mask_audit(user, rows(db.execute(q).scalars()))}
 
 
 @router.get("/audit/verify")
@@ -447,7 +462,7 @@ def entity_history(entity_id: str, user: User = Depends(current_user), db: Sessi
     """Activity timeline for one entity (UI-SA-09). Visible to users who can read sales or procurement."""
     if not (can(user, "sales.read") or can(user, "procurement.read") or can(user, "audit.read")):
         raise Forbidden("not permitted")
-    return {"items": rows(db.execute(select(AuditLog).where(AuditLog.entity_id == entity_id).order_by(AuditLog.id)).scalars())}
+    return {"items": _mask_audit(user, rows(db.execute(select(AuditLog).where(AuditLog.entity_id == entity_id).order_by(AuditLog.id)).scalars()))}
 
 
 @router.get("/notifications")

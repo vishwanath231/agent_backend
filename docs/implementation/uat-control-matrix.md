@@ -13,12 +13,12 @@ _Prepared 04-Dec-2026 on branch `feat/stage2-operations`. Sources: AG-02 BRD §1
 |---|---|---|---|---|---|
 | UAT-SA-01 | 500-component email → full pack | `test_xwf01_scenario::test_chapter13_end_to_end` (availability, BOM shortage, lead time, price, quotation v1) | Automated | Fixture email, not a real customer mail | PENDING |
 | UAT-SA-02 | No qty in email → missing_fields, no invented 500 | `test_failure_paths::test_missing_quantity_waits_for_human_then_continues` | Automated | | PENDING |
-| UAT-SA-03 | Existing customer history shown | Chapter 13: customer matched by GSTIN (`CUST-0042`); Customer 360 API returns enquiries, quotations, orders | Partial | No test asserts prior history on a second enquiry from the same customer | PENDING |
+| UAT-SA-03 | Existing customer history shown | `test_stage2_gaps::test_uat_sa_03_second_enquiry_shows_the_customers_history`: a second enquiry from `CUST-0042` is matched by GSTIN; Customer 360 lists the earlier enquiry and quotation (added 04-Dec-2026) | Automated | — | PENDING |
 | UAT-SA-04 | Margin below policy → AP-DISC, not silent send | `test_uat_controls::test_uat_sa_04_price_below_policy_needs_ap_disc_before_any_send` | Automated (new) | | PENDING |
 | UAT-SA-05 | Approve → exactly one email | Chapter 13; `test_failure_paths::test_rejection_then_revision_requires_new_approval` | Automated | | PENDING |
 | UAT-SA-06 | Second send attempt same version → no duplicate | `test_failure_paths::test_mail_send_failure_retry_and_no_duplicate_send`; `test_postgres::test_retry_of_failed_send_sends_once` | Automated | | PENDING |
 | UAT-SA-07 | Pending quote report lists it | `test_uat_controls::test_uat_sa_07_08_pending_report_and_dashboard_list_the_quote` | Automated (new) | | PENDING |
-| UAT-SA-08 | Master "quotes awaiting approval" matches | same test: `/sales/summary` `awaiting_approval` = 1 | Partial | The Master Agent dashboard is deferred (Stage 5); the D-SAL figure is checked instead | PENDING |
+| UAT-SA-08 | Master "quotes awaiting approval" matches | `test_uat_controls`: `/sales/summary` `awaiting_approval` = 1 (the D-SAL figure) | Partial (by scope) | The Master Agent (AG-00) dashboard is out of scope (OQ-23, ADR-003): the Master figure is **reported unavailable**, not built. Only the D-SAL figure is checked | PENDING |
 | UAT-SA-09 | Lost stage requires reason | `test_uat_controls::test_uat_sa_09_lost_needs_a_reason` | Automated (new) | | PENDING |
 | UAT-SA-10 | Customer PDF has no cost sheet | `test_uat_controls::test_uat_sa_10_customer_pdf_has_no_cost_sheet` (text of the generated PDF has no cost, margin or cost figure) | Automated (new) | Generic template until OQ-02 | PENDING |
 
@@ -26,9 +26,9 @@ _Prepared 04-Dec-2026 on branch `feat/stage2-operations`. Sources: AG-02 BRD §1
 
 | UAT ID | Pass condition (source) | Automated evidence | Status | Notes / gap | Owner sign-off |
 |---|---|---|---|---|---|
-| UAT-PR-01 | 350 kg shortage path to comparison | Chapter 13 shortage → PR → RFQ → 3 quotes → comparison | Partial | The fixture shortage is 68 kg (PR 100 kg after MOQ). The 350 kg case is owner UAT data | PENDING |
+| UAT-PR-01 | 350 kg shortage path to comparison | `test_stage2_gaps::test_uat_pr_01_350_kg_shortage_path_to_comparison_with_pdf_and_excel_quotes`: a 350 kg shortage → PR → RFQ → PDF and Excel quotes → comparison (added 04-Dec-2026); Chapter 13 (68 kg) | Automated | The owner's own 350 kg data is still for UAT | PENDING |
 | UAT-PR-02 | PDF extract unit price correct | Chapter 13: SUP-011 PDF, unit price 279.00 | Automated | | PENDING |
-| UAT-PR-03 | Excel extract + tax line | Chapter 13: SUP-019 XLSX, unit price from `Quote!B7` | Partial | The tax line is not asserted | PENDING |
+| UAT-PR-03 | Excel extract + tax line | `test_stage2_gaps::test_uat_pr_03_excel_quote_tax_line_is_extracted_with_its_cell`: the GST line is extracted with its cell reference. Defect found and fixed: a label ending in punctuation ("GST @18%") did not match in the fixture extractor (`agents/procurement/extraction.py`) | Automated | — | PENDING |
 | UAT-PR-04 | Totals mismatch → conflict | `test_failure_paths::test_supplier_quote_totals_mismatch_goes_to_review` | Automated | | PENDING |
 | UAT-PR-05 | Unapproved supplier not default winner | Chapter 13: SUP-044 not eligible, SUP-011 recommended; adding an unapproved supplier needs an exception reason | Automated | | PENDING |
 | UAT-PR-06 | PO send blocked without approval | `test_uat_controls::test_uat_pr_06_po_send_blocked_without_approval` (no approval, or another artifact's approval → `APPROVAL_INVALID`, no email) | Automated (new) | | PENDING |
@@ -62,7 +62,7 @@ _Prepared 04-Dec-2026 on branch `feat/stage2-operations`. Sources: AG-02 BRD §1
 | SLA breach → owner then supervisor, once | P-02 §5, P-01 §9 | `test_sla.py` (9), `test_postgres::test_sla_watcher_notifies_each_breach_once_under_concurrency` | Automated | PENDING (Sales Head, Purchase Manager) |
 | Send window with approver override | P-01 §11 | `test_send_window.py` (7) | Automated; enforcement off by default (OQ-17) | PENDING (Operations) |
 | Daily Activity Summary, six sections | P-02 §10 | `test_daily_summary.py` (2) | Automated | PENDING (Sales Head, Purchase Manager) |
-| Scheduler jobs | Implementation doc JOB-01…14 | JOB-05 (`test_sla`, `test_uat_controls`), JOB-08 (`test_daily_summary`), JOB-14 (`test_policy_management`), JOB-03 (`test_supplier_followups`), job lock (`test_postgres::test_job_lock_allows_one_runner`) | Partial | No per-job test for JOB-01/02/04/06/07/09–13 | PENDING (IT) |
+| Scheduler jobs | Implementation doc JOB-01…14 | `tests/test_jobs.py` (added 04-Dec-2026): JOB-02 (idempotent, never sends, notification opens the draft), JOB-04, JOB-06/07, JOB-10 (expires pending approvals with the quotation), JOB-11, JOB-13, and every job has a documented id; JOB-05 (`test_sla`, `test_uat_controls`), JOB-08 (`test_daily_summary`), JOB-14 (`test_policy_management`), JOB-03 (`test_supplier_followups`), job lock (`test_postgres`) | Automated | PENDING (IT) |
 
 ## What sign-off needs
 

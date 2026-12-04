@@ -15,6 +15,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from app.core.config import get_settings
 from app.core.timeutil import IST, aware, now, today_ist
 from app.db import SessionLocal
+from app.platform import audit
 from app.models.platform import Approval, JobLock
 
 log = logging.getLogger(__name__)
@@ -142,16 +143,24 @@ def j_daily_summaries() -> str:
 
 
 def j_quote_validity() -> str:
+    """JOB-10 (SA-BR-03): quotations past validity expire. Their pending approvals (AP-QUO-SEND, AP-DISC, AP-DEL-COMMIT)
+    expire with them through the approval engine, so nothing can be approved and sent for an expired offer."""
     from app.models.sales import Quotation
+    from app.platform import approvals
 
-    n = 0
+    n = a = 0
     with SessionLocal() as db:
         for q in db.execute(select(Quotation).where(Quotation.status.in_(["sent", "approved", "draft", "pending_approval"]))).scalars():
             if q.valid_until and q.valid_until < today_ist():
                 q.status = "expired"
+                q.row_version += 1
+                audit.record(db, "system", "quotation.expired", "quotation", q.id, {"valid_until": q.valid_until.isoformat()})
+                for apr in db.execute(select(Approval).where(Approval.artifact_type == "quotation", Approval.artifact_id == q.id,
+                                                             Approval.status == "pending").with_for_update()).scalars():
+                    a += approvals.expire(db, apr, f"quotation validity ended {q.valid_until.isoformat()} (SA-BR-03)")
                 n += 1
         db.commit()
-    return f"{n} quotation(s) expired"
+    return f"{n} quotation(s) expired; {a} pending approval(s) expired with them"
 
 
 def j_supplier_perf() -> str:

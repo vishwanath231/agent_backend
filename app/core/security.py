@@ -58,18 +58,22 @@ class RateLimiter:
 limiter = RateLimiter()
 
 # RBAC matrix (Ch 19.2), permission -> roles. Row-level filters are applied in the endpoints.
+# platform_admin reads every business module (user decision, 04-Dec-2026, ADR-022) like auditor/agent_operator, but holds
+# no write, cost, select, GRN, decide or financial-policy permission: visibility is not transaction authority.
 PERMISSIONS: dict[str, set[str]] = {
-    "sales.read": {"sales_exec", "sales_head", "management", "finance", "agent_operator", "auditor"},
+    "sales.read": {"sales_exec", "sales_head", "management", "finance", "agent_operator", "auditor", "platform_admin"},
     "sales.write": {"sales_exec", "sales_head"},
-    "sales.all_rows": {"sales_head", "management", "finance", "agent_operator", "auditor"},
+    "sales.all_rows": {"sales_head", "management", "finance", "agent_operator", "auditor", "platform_admin"},
     "sales.cost_view": {"sales_head", "finance", "management"},
     "customer.ar_view": {"sales_head", "finance", "management"},
     "finance.override": {"finance"},
-    "procurement.read": {"purchase_exec", "purchase_manager", "management", "finance", "stores", "quality", "agent_operator", "auditor"},
+    "procurement.read": {"purchase_exec", "purchase_manager", "management", "finance", "stores", "quality", "agent_operator", "auditor",
+                         "platform_admin"},
     "procurement.write": {"purchase_exec", "purchase_manager"},
     "procurement.select": {"purchase_exec", "purchase_manager"},
     "procurement.grn": {"stores", "purchase_manager"},
-    "approvals.read": {"sales_exec", "sales_head", "management", "finance", "purchase_exec", "purchase_manager", "agent_operator", "auditor"},
+    "approvals.read": {"sales_exec", "sales_head", "management", "finance", "purchase_exec", "purchase_manager", "agent_operator", "auditor",
+                       "platform_admin"},
     "approvals.decide": {"sales_exec", "sales_head", "management", "finance", "purchase_exec", "purchase_manager"},
     "agents.read": {"agent_operator", "platform_admin", "management", "sales_head", "purchase_manager", "auditor"},
     "agents.control": {"agent_operator", "platform_admin"},
@@ -79,6 +83,9 @@ PERMISSIONS: dict[str, set[str]] = {
     # S-5 / F-03: approval authority and commercial rules (policies.FINANCIAL). Not platform_admin: a technical
     # administrator gets no financial authority (ASSUMPTION A-S5-1, P-04 §5.1 "to be signed by Finance").
     "policies.financial_write": {"finance", "management"},
+    # Commercial-confidential policy values (quotation margin floor) in policy views and audit details. Was "cost viewers or
+    # audit readers"; platform_admin reads the audit log (P-04 §8, IT) but gets no financial fields (ADR-022).
+    "policies.margin_view": {"sales_head", "finance", "management", "auditor"},
     "audit.read": {"auditor", "platform_admin", "management", "finance"},  # P-04 §8: Management, Finance and IT
     "mail.simulate": {"platform_admin", "agent_operator", "sales_exec", "sales_head", "purchase_exec", "purchase_manager"},
 }
