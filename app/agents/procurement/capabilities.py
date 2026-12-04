@@ -8,7 +8,7 @@ from decimal import Decimal
 from sqlalchemy import select
 
 from app.agents import matching
-from app.agents.procurement import extraction, service
+from app.agents.procurement import extraction, service, supplier_followups
 from app.agents.textparse import dates_in
 from app.core.errors import ToolError
 from app.core.money import D, money
@@ -252,7 +252,8 @@ def send_rfq(ctx: Ctx) -> Envelope:
 
 @capability("PRC.REMIND_SUPPLIER", AG, "L2", timeout_s=60)
 def remind_supplier(ctx: Ctx) -> Envelope:
-    """PR-BR-07: reminder drafts in the same RFQ thread for suppliers who have not replied (send needs purchase_exec)."""
+    """PR-BR-07: reminder drafts in the same RFQ thread for suppliers who have not replied. Each draft is stored and
+    an AP-SUP-FUP-SEND approval is requested; sending is a separate, human-approved step (S-3)."""
     db = ctx.db
     rfq = db.get(Rfq, ctx.input["rfq_id"])
     drafts = []
@@ -263,7 +264,12 @@ def remind_supplier(ctx: Ctx) -> Envelope:
                 "supplier_name": s.name if s else rs.supplier_id, "rfq_id": rfq.id,
                 "due_date": rfq.due_date.strftime("%d-%b-%Y") if rfq.due_date else "the stated date"})
             # PR-BR-07: same RFQ thread, so the subject is the original subject as a reply
-            drafts.append({"supplier_id": rs.supplier_id, "thread_id": rs.thread_id, "subject": f"Re: {rs.email_subject}", "body": body})
+            subject = f"Re: {rs.email_subject}"
+            # S-3: persisted draft + AP-SUP-FUP-SEND request; sent only after a person approves (no auto-send)
+            sf = supplier_followups.draft_reminder(db, rfq, rs, subject, body)
+            drafts.append({"supplier_id": rs.supplier_id, "thread_id": rs.thread_id, "subject": subject, "body": body,
+                           "supplier_followup_id": sf.id if sf else None, "approval_id": sf.approval_id if sf else None,
+                           "already_open": sf is None})
     if drafts:
         notifications.notify(db, role="purchase_exec", kind="rfq_reminder", title=f"{len(drafts)} supplier(s) yet to reply on {rfq.id}",
                              link=f"/procurement/rfqs/{rfq.id}", dedupe_key=f"rem|{rfq.id}|{today_ist()}")
@@ -692,6 +698,8 @@ def delay_manage(ctx: Ctx) -> Envelope:
         missing = [sec for sec in pack["sections"] if sec not in dr.affected]
         if missing:
             raise ToolError(f"delay pack is missing sections {missing}", code="DELAY_PACK_INCOMPLETE")
+    # S-3: the supplier follow-up is a stored, approval-bound message in the PO thread (WF-04 step 5); not sent here.
+    sfu = supplier_followups.draft_delay_followup(db, dr, po, dr.followup_draft)
     for o in affected_orders:
         notifications.notify(db, user_id=o["sales_owner"], role=None if o["sales_owner"] else "sales_head", kind="supply_delay",
                              title=f"Supplier delay on {po.id} may affect {o['enquiry_id']}",
@@ -699,16 +707,51 @@ def delay_manage(ctx: Ctx) -> Envelope:
                              dedupe_key=f"dly|{dr.id}|{o['enquiry_id']}")
     notifications.notify(db, role="purchase_manager", kind="supply_delay", title=f"{po.id} delayed {dr.slip_days} day(s) ({dr.severity})",
                          link=f"/procurement/delays/{dr.id}", dedupe_key=f"dlyp|{dr.id}")
-    return ok(AG, ctx.capability, f"delay pack {dr.id}: {dr.slip_days} day(s), {dr.severity}", {"delay_id": dr.id, **dr.affected})
+    return ok(AG, ctx.capability, f"delay pack {dr.id}: {dr.slip_days} day(s), {dr.severity}",
+              {"delay_id": dr.id, **dr.affected, "supplier_followup_id": sfu.id if sfu else None})
 
 
 @capability("PRC.REPORT_DAILY", AG, "L4", timeout_s=60)
 def report_daily(ctx: Ctx) -> Envelope:
-    """OUT-PR-09/10 pending RFQ/PO report (JOB-07, PROPOSED capability name)."""
+    """OUT-PR-09/10 pending RFQ/PO report (JOB-07, PROPOSED capability name); with kind "summary", the P-02 §10 Daily
+    Activity Summary of AG-04, the procurement evening summary (JOB-08)."""
     from app.agents.procurement import reports
+
+    if ctx.input.get("kind") == "summary":
+        from app.platform import daily_summary
+
+        art = daily_summary.produce(ctx.db, AG, actor=AG)
+        return ok(AG, ctx.capability, f"daily activity summary {art.filename}", {"artifact_id": art.id})
 
     d = reports.pending(ctx.db)
     notifications.notify(ctx.db, role="purchase_manager", kind="daily_summary", title=f"Procurement pending {today_ist()}",
                          body=f"{len(d['rfqs_awaiting'])} supplier response(s) pending; {len(d['pos_open'])} open PO(s)",
                          link="/procurement/reports", dedupe_key=f"prc|{today_ist()}|{ctx.input.get('kind', 'daily')}")
     return ok(AG, ctx.capability, "procurement pending report", d)
+
+
+@capability("PRC.SEND_SUPPLIER_FOLLOWUP", AG, "L3", timeout_s=60)
+def send_supplier_followup_deferred(ctx: Ctx) -> Envelope:
+    """Scheduled resend of a supplier follow-up that the send window deferred (P-01 §11). Same send path, so the
+    approval, the stored message and the need to send (supplier replied, PO confirmed...) are re-checked."""
+    from app.core.errors import Conflict as ConflictError
+    from app.models.platform import Approval, User
+    from app.models.procurement import SupplierFollowup
+
+    db = ctx.db
+    sf = db.get(SupplierFollowup, ctx.input["supplier_followup_id"])
+    user = db.get(User, ctx.input["user_id"])
+    if sf is None or user is None:
+        return fail(AG, ctx.capability, "NOT_FOUND", "supplier follow-up or sender no longer exists")
+    try:
+        res = supplier_followups.send(db, sf, user)
+    except ConflictError as exc:
+        apr = db.get(Approval, sf.approval_id) if sf.approval_id else None
+        if apr is not None and apr.execution_status == "deferred":
+            apr.execution_status = "cancelled"
+        audit.record(db, AG, "execution.deferred_cancelled", "supplier_followup", sf.id, {"reason": exc.detail, "code": exc.code})
+        return ok(AG, ctx.capability, f"deferred send of {sf.id} cancelled: {exc.detail}", {"supplier_followup_id": sf.id, "cancelled": True})
+    except ToolError as exc:
+        return fail(AG, ctx.capability, exc.code, exc.detail)
+    return ok(AG, ctx.capability, f"supplier follow-up {sf.id} sent after the send window opened",
+              {"supplier_followup_id": sf.id, "execution_id": res.execution.id, "duplicate": res.duplicate})

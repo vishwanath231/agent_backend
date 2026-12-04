@@ -11,8 +11,9 @@ from decimal import Decimal
 from sqlalchemy import select
 
 from app.core.money import D
+from app.models.platform import MailMessage, Task
 from app.models.sales import Enquiry, EnquiryLine, Quotation
-from app.platform import notifications
+from app.platform import notifications, sla
 from app.platform.runtime import PRIORITY, enqueue
 from app.platform.workflow import Finish, Goto, WaitApproval, WaitEvent, WaitHuman, WaitTasks, WfCtx, define
 
@@ -50,10 +51,15 @@ def _record(c: WfCtx, field: str) -> None:
 
 
 def s_extract(c: WfCtx):
-    return WaitTasks([_task(c, "SALES.EXTRACT_ENQUIRY", {"enquiry_id": c.state["enquiry_id"]}, PRIORITY["inbound_mail"])], "identify")
+    tid = _task(c, "SALES.EXTRACT_ENQUIRY", {"enquiry_id": c.state["enquiry_id"]}, PRIORITY["inbound_mail"])
+    enq = _enq(c)
+    msg = c.db.get(MailMessage, enq.source_message_id) if enq and enq.source_message_id else None
+    sla.start_task(c.db, c.db.get(Task, tid), start=msg.received_at if msg else None)  # WF-01 §2.4: email -> structured
+    return WaitTasks([tid], "identify")
 
 
 def s_identify(c: WfCtx):
+    sla.start_workflow(c.db, c.wf, "quote_pack", c.state)  # WF-01 §2.4: structured enquiry -> quotation pack
     return WaitTasks([_task(c, "SALES.IDENTIFY_CUSTOMER", {"enquiry_id": c.state["enquiry_id"]})], "check_info")
 
 
@@ -61,12 +67,14 @@ def s_check_info(c: WfCtx):
     enq = _enq(c)
     usable = [l for l in _lines(c) if l.item_id and l.qty is not None]
     if not usable:
+        sla.pause_workflow(c.db, c.wf, "missing information (customer-owned fields)", c.state)  # WF-01 §2.4 clock pauses
         enq.status = "needs_info"
         notifications.notify(c.db, user_id=enq.owner_user_id, role=None if enq.owner_user_id else "sales_exec",
                              kind="needs_info", title=f"{enq.id} needs information",
                              body=f"missing: {', '.join(enq.missing_fields)}", link=f"/sales/enquiries/{enq.id}",
                              dedupe_key=f"ni|{enq.id}|{enq.row_version}")
         return WaitHuman(f"enquiry.updated:{enq.id}", "check_info")
+    sla.resume_workflow(c.db, c.wf, c.state)
     enq.status = "pack_building"
     return Goto("avail")
 
@@ -171,6 +179,7 @@ def s_policy(c: WfCtx):
     if q is None:
         return Finish("failed", "quotation draft missing")
     c.state["quotation_id"] = q.id
+    sla.complete_workflow(c.db, c.wf, c.state, "met")  # the quotation pack exists
     t = _task(c, "SALES.SUBMIT_APPROVAL", {"quotation_id": q.id}, PRIORITY["interactive"])
     c.state["policy_task"] = t
     return WaitTasks([t], "await_approval")
@@ -197,6 +206,7 @@ def s_revise_wait(c: WfCtx):
 
 def s_send(c: WfCtx):
     t = _task(c, "SALES.SEND_QUOTATION", {"quotation_id": c.state["quotation_id"]}, PRIORITY["execution"])
+    sla.start_task(c.db, c.db.get(Task, t))  # WF-01 §2.4: send after approval
     c.state["send_task"] = t
     return WaitTasks([t], "after_send")
 

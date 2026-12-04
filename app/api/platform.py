@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import Response, StreamingResponse
@@ -12,17 +13,17 @@ from pydantic import BaseModel
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from app.api.deps import can, current_user, require, row, rows
+from app.api.deps import can, check_if_match, current_user, require, row, rows
 from app.core.config import get_settings
 from app.core.errors import Forbidden, Invalid, NotFound
 from app.core.timeutil import now
 from app.db import SessionLocal, get_db
 from app.models.master import Item
 from app.models.platform import (
-    AgentControl, AgentRun, Approval, Artifact, AuditLog, ConversationThread, Event, JobLock, MailMessage, Notification, Task, ToolCall,
-    User, Workflow,
+    AgentControl, AgentRun, Approval, Artifact, AuditLog, ConversationThread, Event, JobLock, MailMessage, Notification, Policy,
+    PolicyVersion, Task, ToolCall, User, Workflow,
 )
-from app.platform import artifacts, audit, controls, mail, policies
+from app.platform import artifacts, audit, controls, mail, policies, sla
 from app.platform.runtime import CAPABILITIES
 from app.platform.tools import llm_allowlist
 
@@ -196,7 +197,13 @@ def tasks(agent_id: str | None = None, status: str | None = None, capability: st
         q = q.where(Task.status == status)
     if capability:
         q = q.where(Task.capability == capability)
-    return {"items": rows(db.execute(q).scalars(), {"input", "result"})}
+    p = policies.get(db, "sla")
+    items = []
+    for t in db.execute(q).scalars():
+        r = row(t, {"input", "result"})
+        r["sla"] = sla.task_view(db, t, p)
+        items.append(r)
+    return {"items": items}
 
 
 @router.get("/tasks/{tid}")
@@ -205,9 +212,28 @@ def task(tid: str, user: User = Depends(require("agents.read")), db: Session = D
     if t is None:
         raise NotFound("task not found")
     out = row(t)
+    out["sla"] = sla.task_view(db, t)
     out["tool_calls"] = rows(db.execute(select(ToolCall).where(ToolCall.task_id == tid)).scalars())
     out["llm_runs"] = rows(db.execute(select(AgentRun).where(AgentRun.task_id == tid)).scalars())
     return out
+
+
+@router.get("/daily-summaries")
+def daily_summaries(agent_id: str | None = None, user: User = Depends(require("agents.read")), db: Session = Depends(get_db)):
+    """P-02 §10 Daily Activity Summaries (JOB-08), newest first."""
+    from app.platform import daily_summary
+
+    return {"items": daily_summary.listing(db, agent_id)}
+
+
+@router.get("/daily-summaries/{aid}")
+def daily_summary_detail(aid: str, user: User = Depends(require("agents.read")), db: Session = Depends(get_db)):
+    import json
+
+    art, data = artifacts.read(db, aid)
+    if art.kind != "daily_summary":
+        raise NotFound("daily summary not found")
+    return {"id": art.id, "agent_id": art.entity_id, "sha256": art.sha256, **json.loads(data)}
 
 
 @router.get("/workflows")
@@ -215,7 +241,12 @@ def workflows(status: str | None = None, user: User = Depends(require("agents.re
     q = select(Workflow).order_by(Workflow.created_at.desc()).limit(200)
     if status:
         q = q.where(Workflow.status == status)
-    return {"items": rows(db.execute(q).scalars(), {"state"})}
+    items = []
+    for wf in db.execute(q).scalars():
+        r = row(wf, {"state"})
+        r["sla"] = sla.workflow_view(db, wf)
+        items.append(r)
+    return {"items": items}
 
 
 @router.get("/workflows/{wid}")
@@ -224,6 +255,7 @@ def workflow_detail(wid: str, user: User = Depends(require("agents.read")), db: 
     if wf is None:
         raise NotFound("workflow not found")
     out = row(wf)
+    out["sla"] = sla.workflow_view(db, wf)
     out["tasks"] = rows(db.execute(select(Task).where(Task.workflow_id == wid).order_by(Task.created_at)).scalars(), {"input"})
     return out
 
@@ -310,25 +342,87 @@ def emergency_stop(body: StopIn, user: User = Depends(require("emergency_stop"))
     return {"emergency_stop": body.active}
 
 
+def _policy_view(db: Session, user: User, key: str) -> dict:
+    """Value in force plus version metadata. The margin floor is commercial-confidential: shown to roles that see cost
+    or read the audit log (P-04 §8), masked for the others (e.g. agent operators)."""
+    row_ = db.get(Policy, key)
+    value = policies.get(db, key)
+    masked = False
+    if key == "quotation" and not (can(user, "sales.cost_view") or can(user, "audit.read")):
+        value = {**value, "min_margin_pct": None}
+        masked = True
+    perm = "policies.financial_write" if policies.is_financial(key) else "policies.write"
+    nxt = next((h for h in policies.history(db, key) if h["state"] in {"scheduled", "due"}), None)
+    return {"key": key, "value": value, "description": policies.DEFAULTS[key]["description"],
+            "financial": policies.is_financial(key), "version": row_.version if row_ else 0,
+            "effective_from": row_.effective_from if row_ else None, "row_version": row_.row_version if row_ else 0,
+            "updated_by": row_.updated_by if row_ else None, "updated_at": row_.updated_at if row_ else None,
+            "can_edit": can(user, perm), "edit_permission": perm, "masked": masked,
+            "requires_sign_off": policies.is_financial(key), "versioned": key not in policies.UNVERSIONED,
+            "scheduled": ({"version": nxt["version"], "effective_from": nxt["effective_from"], "created_by": nxt["created_by"]}
+                          if nxt else None)}
+
+
+def _visible_keys() -> list[str]:
+    return [k for k in policies.DEFAULTS if k != "fault_injection" or get_settings().is_dev]
+
+
 @router.get("/policies")
 def list_policies(user: User = Depends(require("policies.read")), db: Session = Depends(get_db)):
-    return {k: {"value": policies.get(db, k), "description": d["description"]} for k, d in policies.DEFAULTS.items()
-            if k != "fault_injection" or get_settings().is_dev}
+    """API-72: every policy with its value in force, version, effective time, any scheduled change and whether the
+    caller may edit it. (Response keeps the earlier {key: {value, description}} shape and adds fields.)"""
+    return {k: _policy_view(db, user, k) for k in _visible_keys()}
 
 
 class PolicyIn(BaseModel):
     value: dict
+    reason: str | None = None
+    sign_off_ref: str | None = None
+    effective_from: datetime | None = None
 
 
 @router.put("/policies/{key}")
-def put_policy(key: str, body: PolicyIn, user: User = Depends(require("policies.write")), db: Session = Depends(get_db)):
+def put_policy(key: str, body: PolicyIn, request: Request, user: User = Depends(require("policies.read")),
+               db: Session = Depends(get_db)):
+    """S-5: a change is a new version (validated, append-only, audited with old and new value). Approval and financial
+    policies need policies.financial_write and a sign-off reference; others policies.write. If-Match (row_version)
+    is required. A future effective_from schedules the version (JOB-14 activates it). Changing an approval policy
+    re-derives every pending approval in the same transaction."""
     if key not in policies.DEFAULTS:
         raise NotFound("unknown policy")
-    if key == "fault_injection" and not get_settings().is_dev:
-        raise Forbidden("fault injection is development-only")
-    policies.put(db, key, body.value, user.id)
+    perm = "policies.financial_write" if policies.is_financial(key) else "policies.write"
+    if not can(user, perm):
+        raise Forbidden(f"requires {perm}" + (" (approval and financial policies are not a technical administrator's "
+                                              "authority)" if policies.is_financial(key) else ""), code="FORBIDDEN")
+    if key == "fault_injection":
+        if not get_settings().is_dev:
+            raise Forbidden("fault injection is development-only")
+    else:
+        row_ = db.get(Policy, key)
+        check_if_match(request, row_.row_version if row_ else 0)
+    pv = policies.put(db, key, body.value, user.id, reason=body.reason, sign_off_ref=body.sign_off_ref,
+                      effective_from=body.effective_from)
     db.commit()
-    return {"key": key, "value": policies.get(db, key)}
+    out = _policy_view(db, user, key)
+    if isinstance(pv, PolicyVersion):
+        out["written_version"] = pv.version
+        out["applied"] = out["version"] == pv.version
+    return out
+
+
+@router.get("/policies/{key}/versions")
+def policy_versions(key: str, user: User = Depends(require("policies.read")), db: Session = Depends(get_db)):
+    """Version history, newest first: value, the value it replaced, who, why, sign-off reference, effective time and
+    state (active, superseded, scheduled, due)."""
+    if key not in _visible_keys():
+        raise NotFound("unknown policy")
+    items = policies.history(db, key)
+    if key == "quotation" and not (can(user, "sales.cost_view") or can(user, "audit.read")):
+        for h in items:
+            for f in ("value", "previous_value"):
+                if h[f]:
+                    h[f] = {**h[f], "min_margin_pct": None}
+    return {"key": key, "items": items, "total": len(items)}
 
 
 @router.get("/audit")

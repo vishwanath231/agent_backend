@@ -70,3 +70,51 @@ def expected_deliveries(db: Session) -> list[dict]:
 
 
 _ = (D, Decimal, SupplierPerformance)
+
+
+# ------------------------------------------------------------------ Stage 2: D-PRC tiles, aggregated in SQL (M-10)
+PROCUREMENT_APPROVAL_ACTIONS = ("AP-RFQ-SEND", "AP-SUP-SELECT", "AP-PO-ISSUE", "AP-SUP-FUP-SEND")
+OPEN_PO = ("pending_approval", "approved", "sent", "confirmed", "unconfirmed", "delayed")
+
+
+def summary(db: Session, *, can_see_approvals: bool) -> dict:
+    """Counts and totals for the procurement dashboard tiles (P-05 D-PRC), computed with SQL. None + `unavailable`
+    means the figure cannot be given (permission or no SLA configured), never zero."""
+    from sqlalchemy import exists, func
+
+    from app.models.master import MaterialShortage
+    from app.models.platform import Approval
+    from app.models.procurement import DelayRecord, PurchaseRequisition
+    from app.platform import policies
+
+    def n(q) -> int:
+        return int(db.execute(q).scalar_one())
+
+    t = now()
+    cnt = select(func.count())
+    has_pr = exists().where(PurchaseRequisition.shortage_id == MaterialShortage.id)
+    m: dict[str, object] = {
+        "open_shortages": n(cnt.select_from(MaterialShortage).where(MaterialShortage.status == "open")),
+        "shortages_without_pr": n(cnt.select_from(MaterialShortage).where(MaterialShortage.status == "open", ~has_pr)),
+        "open_prs": n(cnt.select_from(PurchaseRequisition).where(PurchaseRequisition.status.not_in(["closed", "cancelled", "ordered"]))),
+        "rfq_replies_outstanding": n(cnt.select_from(RfqSupplier).where(RfqSupplier.status == "sent")),
+        "rfq_replies_overdue": n(cnt.select_from(RfqSupplier).join(Rfq, Rfq.id == RfqSupplier.rfq_id).where(
+            RfqSupplier.status == "sent", Rfq.due_date < today_ist())),
+        "quotes_to_review": n(cnt.select_from(SupplierQuotation).where(SupplierQuotation.status.in_(["needs_info", "conflict", "parse_failed", "received"]))),
+        "pos_unconfirmed": n(cnt.select_from(PurchaseOrder).where(PurchaseOrder.status.in_(["sent", "unconfirmed"]))),
+        "open_delays": n(cnt.select_from(DelayRecord).where(DelayRecord.status != "closed")),
+        "open_po_value": str(db.execute(select(func.coalesce(func.sum(PurchaseOrder.grand_total), 0)).where(PurchaseOrder.status.in_(OPEN_PO))).scalar_one()),
+    }
+    unavailable: dict[str, str] = {}
+    if can_see_approvals:
+        m["approvals_pending"] = n(cnt.select_from(Approval).where(Approval.status == "pending", Approval.action.in_(PROCUREMENT_APPROVAL_ACTIONS)))
+        if set(policies.get(db, "sla")["approval_actions"]) & set(PROCUREMENT_APPROVAL_ACTIONS):
+            m["approvals_sla_overdue"] = n(cnt.select_from(Approval).where(Approval.status == "pending", Approval.action.in_(PROCUREMENT_APPROVAL_ACTIONS),
+                                                                           Approval.sla_due_at < t))
+        else:
+            m["approvals_sla_overdue"] = None
+            unavailable["approvals_sla_overdue"] = "no approval SLA is configured for procurement actions (A-S2-SLA-2)"
+    else:
+        m["approvals_pending"] = m["approvals_sla_overdue"] = None
+        unavailable["approvals_pending"] = unavailable["approvals_sla_overdue"] = "requires approvals.read"
+    return {"metrics": m, "unavailable": unavailable, "scope": "all", "as_of": t.isoformat()}

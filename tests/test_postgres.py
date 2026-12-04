@@ -196,3 +196,30 @@ def test_parallel_tasks_wake_workflow_exactly_once(fresh_db):
     finally:
         runtime.CAPABILITIES.pop("TST.PARALLEL", None)
         workflow.DEFINITIONS.pop("TST-PAR", None)
+
+
+def test_sla_watcher_notifies_each_breach_once_under_concurrency(fresh_db):
+    """Stage 2 SLA: several replicas running the JOB-05 watcher at once stamp and notify an overdue task once
+    (SELECT ... FOR UPDATE SKIP LOCKED on the open deadlines)."""
+    from datetime import timedelta
+
+    from app.core.timeutil import now
+    from app.models.platform import Notification, Task
+    from app.platform import sla
+
+    with SessionLocal() as db:
+        for i in range(5):
+            db.add(Task(id=f"TSK-SLA-{i}", agent_id="AG-02", capability="SALES.EXTRACT_ENQUIRY", status="created",
+                        input={}, sla_due_at=now() - timedelta(minutes=1)))
+        db.commit()
+
+    def run(_):
+        with SessionLocal() as db:
+            n = sla.check(db)
+            db.commit()
+            return n
+
+    assert sum(_parallel(run)) == 5
+    with SessionLocal() as db:
+        keys = db.execute(select(Notification.dedupe_key).where(Notification.kind.in_(["sla_breach", "sla_escalation"]))).scalars().all()
+        assert len(keys) == len(set(keys)) == 10  # per task: sales_exec role (no owner) + sales_head supervisor

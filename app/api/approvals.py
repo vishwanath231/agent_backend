@@ -4,33 +4,35 @@ from __future__ import annotations
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import can, require, row
-from app.core.errors import Invalid, NotFound
+from app.core.errors import Conflict, Forbidden, Invalid, NotFound
+from app.core.timeutil import now
 from app.db import get_db
 from app.models.platform import Approval, ArtifactSnapshot, User
 from app.schemas import SnapshotRead
-from app.platform import approvals, audit
+from app.platform import approvals, audit, execution, sla
 
 router = APIRouter(prefix="/api/v1/approvals", tags=["approvals"])
 
-SALES_ACTIONS = {"AP-QUO-SEND", "AP-DISC", "AP-DEL-COMMIT"}
+SALES_ACTIONS = {"AP-QUO-SEND", "AP-DISC", "AP-DEL-COMMIT", "AP-FUP-SEND"}
 
 
 def _actionable(db: Session, user: User, a: Approval) -> bool:
-    if a.status != "pending" or user.id in {a.requested_by, a.requested_for_user}:
-        return False
-    ok, _ = approvals._user_can_act(db, user, a.required_roles[a.stage])
-    return ok
+    return approvals.can_decide(db, user, a)
 
 
 def _view(db: Session, user: User, a: Approval, full: bool = False) -> dict:
     out = row(a, None if full else {"package"})
     out["actionable"] = _actionable(db, user, a)
     out["current_stage_roles"] = a.required_roles[a.stage] if a.stage < len(a.required_roles) else []
+    out["sla"] = sla.approval_view(db, a)  # P-05 §6 SLA clock / escalation banner
+    if a.execution_status == "deferred":  # P-01 §11: when the deferred send will run (window opening)
+        nb = [t.not_before for t in execution.deferred_tasks(db, a.id) if t.not_before]
+        out["send_deferred_until"] = max(nb).isoformat() if nb else None
     if full:
         pkg = dict(a.package)
         if a.action in SALES_ACTIONS and not can(user, "sales.cost_view"):
@@ -91,10 +93,47 @@ class DecisionIn(BaseModel):
 
 @router.post("/{aid}/decision")
 def decide(aid: str, body: DecisionIn, request: Request, user: User = Depends(require("approvals.decide")), db: Session = Depends(get_db)):
-    a = approvals.decide(db, aid, user, body.decision, body.reason, body.artifact_hash,
-                         ip=request.client.host if request.client else None, auth_method="password+session")
+    try:
+        a = approvals.decide(db, aid, user, body.decision, body.reason, body.artifact_hash,
+                             ip=request.client.host if request.client else None, auth_method="password+session")
+    except Conflict as exc:
+        if exc.code in {"POLICY_CHANGED", "APPROVAL_EXPIRED"}:
+            db.commit()  # keep the re-derived requirement / expiry the refusal is based on
+        raise
     db.commit()
     return _view(db, user, a, full=True)
+
+
+class SendWindowOverrideIn(BaseModel):
+    reason: str = Field(min_length=5, max_length=1000)
+
+
+@router.post("/{aid}/send-window-override")
+def send_window_override(aid: str, body: SendWindowOverrideIn, user: User = Depends(require("approvals.decide")),
+                         db: Session = Depends(get_db)):
+    """P-01 §11 "External emails send only in configured send windows unless approver overrides": an approver of this
+    approval (a role in its matrix, or someone who decided it) releases a deferred send now. The requester cannot.
+    The send still goes through the execution service and re-validates the approval and the content."""
+    a = db.execute(select(Approval).where(Approval.id == aid).with_for_update()).scalar_one_or_none()
+    if a is None:
+        raise NotFound("approval not found")
+    if a.status != "approved" or a.execution_status != "deferred":
+        raise Conflict(f"nothing to release: approval is {a.status}, execution {a.execution_status or 'not started'}",
+                       code="NOT_DEFERRED")
+    if user.id in {a.requested_by, a.requested_for_user}:
+        raise Forbidden("the requester cannot override the send window for their own request", code="SELF_APPROVAL")
+    approver_roles = {r for stage in a.required_roles for r in stage}
+    decided = any(d.get("by") == user.id and d.get("decision") == "approve" for d in a.decisions)
+    if not (decided or approver_roles & set(user.roles or [])):
+        raise Forbidden("only an approver of this request can override the send window", code="NOT_APPROVER")
+    ov = {"by": user.id, "at": now().isoformat(), "reason": body.reason.strip()}
+    a.related = {**(a.related or {}), "send_window_override": ov}
+    released = execution.deferred_tasks(db, a.id)
+    for t in released:
+        t.not_before = now()
+    audit.record(db, user.id, "approval.send_window_override", "approval", a.id, {**ov, "tasks": [t.id for t in released]})
+    db.commit()
+    return {**_view(db, user, a, full=True), "released_tasks": [t.id for t in released]}
 
 
 class DelegateIn(BaseModel):

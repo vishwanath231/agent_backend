@@ -1,6 +1,6 @@
 # Implementation progress
 
-_Last updated: 03-Dec-2026_
+_Last updated: 04-Dec-2026 (Stage 2 of the review plan, branch `feat/stage2-operations`)_
 
 ## Summary
 The application runs end to end: backend API with workers and scheduler, AG-02 and AG-04, peer stubs, and the React UI. The full Chapter 13 cross-agent scenario and 14 failure/safety paths pass as automated tests. It is **not production-ready**: external integrations are fixtures or simulators, Claude (now reached only through the LiteLLM gateway, ADR-016) has not been called live or evaluated on real data, there is no AV scanning, and the Docker image has not been built (see `next-steps.md`).
@@ -18,7 +18,7 @@ The application runs end to end: backend API with workers and scheduler, AG-02 a
 | Task runtime, leases, retries, pause/emergency stop | TESTED | |
 | Workflow engine (WF-01, WF-02, WF-04) | TESTED | |
 | Events outbox, dedupe, subscriptions (XWF-01) | TESTED | |
-| Approvals (bands, matrix, stages, hash binding, self-approval, supersede) | TESTED | Delegation and expiry implemented; no dedicated test |
+| Approvals (bands, matrix, stages, hash binding, self-approval, supersede, delegation, expiry) | TESTED | Delegation and expiry tested in Stage 2 (`tests/test_uat_controls.py`) |
 | Execution service (idempotent sends, simulator/SMTP gate) | TESTED | SMTP path not exercised (by design: no real sends) |
 | Mail ingest/threading, .eml upload | TESTED (ingest) | .eml endpoint not tested |
 | LLM: mock mode (`LLM_MODE=mock`, deterministic fixture extractors) | TESTED | default; all unit tests |
@@ -32,7 +32,7 @@ The application runs end to end: backend API with workers and scheduler, AG-02 a
 | AG-02 capabilities | TESTED | See RTM for per-requirement status |
 | AG-04 capabilities | TESTED | See RTM |
 | Peer stubs | TESTED | Simulated |
-| Scheduler jobs | IMPLEMENTED | Run by hand via `/dev/run-job`; no automated job tests |
+| Scheduler jobs | PARTLY TESTED | JOB-03, JOB-05 (expiry + SLA watcher), JOB-08 (daily summaries) and JOB-14 (policy activation) have tests; the others run by hand via `/dev/run-job` |
 | REST API | TESTED (through scenario and failure tests) | |
 | React UI | IMPLEMENTED | Typecheck and build pass; checked by hand in a browser: login, mail simulator, enquiry, approval decision, quotation (sent), RFQ |
 | Runtime skills (`platform/skills.py`, `backend/skills/`, 18 skills) | TESTED | Registry, check, selection, prompt composition, tool scope, traces, admin toggles; all six model-backed skills migrated from inline prompts; templates/references used by AG-02/AG-04 capabilities |
@@ -109,3 +109,29 @@ The application runs end to end: backend API with workers and scheduler, AG-02 a
   - role `litellm_gateway` and schema `litellm` on the host server: they need the PostgreSQL superuser, which is not available here. The script was verified in the harness PostgreSQL 18, twice, together with the isolation check.
   - a gateway start against `manufacturing_agents` itself, for the same reason. The native start was verified against a scratch schema in `manufacturing_agents_test`: 122 tables in the schema, none in `public`, readiness healthy. The scratch schema was then dropped.
 
+
+## Stage 1 of the review plan (04-Dec-2026)
+| Item | Status | Notes |
+|---|---|---|
+| 1.1 order confirmation defect (M-04) | TESTED | `confirm_demand` rewritten; 8 regression tests |
+| 1.2 customer follow-up governance (S-2, F-01) | TESTED | AP-FUP-SEND, content version + hash, authorisation record (ADR-017); migration 0012; UI-SA-08 editor updated (not UI-tested) |
+| 1.4 supplier reminders and delay follow-ups (S-3, F-02, M-02, M-03) | TESTED | `procurement.supplier_followups` (migration 0013), AP-SUP-FUP-SEND, JOB-03 reconciliation; no UI yet (Stage 3c) |
+| 1.6 finance audit read (F-04, M-09) | TESTED | backend + mock mirror |
+| Approval engine: matrix `requester_may_approve`, decision `roles`/`basis`, shared `can_decide` | TESTED | P-04 §5.2 |
+| 1.3 SLA (M-01) and 1.5 UAT control tests (M-12) | NOT STARTED | moved to Stage 2 with the other "correctness at volume" items |
+Database: 56 tables in 9 schemas (54 + `integration.mail_connections` from the Outlook branch + `procurement.supplier_followups`), Alembic head `0013_supplier_followups`. The dev database must be migrated (`python -m app.migrate`) before the API starts on this branch.
+
+
+## Stage 2 of the review plan (04-Dec-2026)
+Branch `feat/stage2-operations` in both repositories, based on Stage 1. Not merged or pushed. Migrations 0015 and 0016 are additive.
+
+| Item | Status | What exists |
+|---|---|---|
+| 3.1 S-5 policy management (F-03, ADR-018) | TESTED | `governance.policy_versions` (0015), financial keys only for Finance/Management (A-S5-1), sign-off + reason + `If-Match`, effective time (JOB-14), re-derivation of pending approvals, Admin → Policies UI with history |
+| 3.2 SLA (M-01, ADR-019) | TESTED | `sla_due_at` / `sla_breached_at` on tasks, workflows, approvals (0016); WF-01 §2.4 segments in the `sla` policy; pause on missing customer info; JOB-05 watcher with owner + supervisor notification once per breach; SLA column/badge on approvals, enquiries, tasks, workflows; escalation banners |
+| 3.3 Server-side dashboard figures (M-10, ADR-021) | TESTED | `GET /sales/summary`, `GET /procurement/summary`: SQL aggregates, row scoping, `Decimal`, `as_of`, `unavailable` vs zero; both dashboards use them |
+| 3.4 Daily Activity Summary (M-05, ADR-021) | TESTED | `platform/daily_summary.py`, six P-02 §10 sections, AG-02 and AG-04, JOB-08 19:00 IST, artifact per agent per day, owner notified once; Agent monitor "Daily summaries" tab |
+| 3.5 Send window (S-8, F-07, ADR-020) | TESTED, **off by default** | Deferral at the execution service, scheduled resend with re-validation, cancel on reply, approver override with reason; UI banner and override dialog |
+| 3.6 UAT control matrix (M-12) | TESTED (automation) / **owner UAT PENDING** | `docs/implementation/uat-control-matrix.md`; 12 new tests in `tests/test_uat_controls.py` |
+
+Not done in Stage 2 (planned items left for later): 2.2 SQL paging of lists, 2.4 order summary/performance reports, 2.5 agent health, 2.6 JOB-10 expiry consistency, 2.7 reminder cadence (S-4), 2.8 items alias, 2.9 sales attachment parsing.

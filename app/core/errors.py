@@ -46,3 +46,18 @@ class ToolError(AppError):
     """Raised by tools; code is one of the Ch 15 error codes."""
 
     status = 502
+
+
+class SendDeferred(AppError):
+    """Raised by the execution service when an external send falls outside the configured send window (P-01 §11).
+    Not a ToolError on purpose: callers' send-failure handling must not treat it as a failure. The task runtime
+    reschedules the task for `not_before`; the follow-up send endpoints queue a resend task."""
+
+    status, code = 202, "SEND_DEFERRED"
+
+    def __init__(self, detail: str, *, not_before: Any, execution_key: str, approval_id: str | None):
+        super().__init__(detail, extra={"not_before": not_before.isoformat(), "approval_id": approval_id,
+                                        "execution_key": execution_key})
+        self.not_before = not_before
+        self.execution_key = execution_key
+        self.approval_id = approval_id

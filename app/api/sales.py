@@ -10,14 +10,14 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.agents.sales import reports, service
+from app.agents.sales import followups, reports, service
 from app.api.deps import can, check_if_match, idempotent, page, require, row, rows
-from app.core.errors import Conflict, Forbidden, Invalid, NotFound
+from app.core.errors import Conflict, Forbidden, Invalid, NotFound, SendDeferred, ToolError
 from app.core.money import D
 from app.db import get_db
-from app.models.platform import MailMessage, User, Workflow
+from app.models.platform import MailMessage, Task, User, Workflow
 from app.models.sales import Customer, CustomerContact, Enquiry, EnquiryLine, Followup, Opportunity, Quotation
-from app.platform import artifacts, audit, execution, mail, workflow
+from app.platform import artifacts, audit, execution, policies, sla, workflow
 from app.platform.runtime import PRIORITY, enqueue
 
 router = APIRouter(prefix="/api/v1/sales", tags=["sales"])
@@ -34,10 +34,24 @@ def _enq(db: Session, user: User, eid: str) -> Enquiry:
     return e
 
 
+def _enquiry_sla(db: Session, e: Enquiry, wf: Workflow | None, p: dict) -> dict | None:
+    """The enquiry's current SLA clock: the quote-pack segment once the enquiry is structured, else the extraction
+    task's (WF-01 §2.4)."""
+    v = sla.workflow_view(db, wf, p)
+    if v is not None:
+        return v
+    if wf is None:
+        return None
+    t = db.execute(select(Task).where(Task.workflow_id == wf.id, Task.capability == "SALES.EXTRACT_ENQUIRY")
+                   .order_by(Task.created_at.desc())).scalars().first()
+    return sla.task_view(db, t, p) if t else None
+
+
 @router.get("/enquiries")
 def list_enquiries(status: str | None = None, q: str | None = None, page_no: int = 1, page_size: int = 50,
                    user: User = Depends(require("sales.read")), db: Session = Depends(get_db)):
     items = []
+    p = policies.get(db, "sla")
     for e in db.execute(select(Enquiry).order_by(Enquiry.created_at.desc())).scalars():
         if not _visible(user, e.owner_user_id) or (status and e.status != status):
             continue
@@ -48,6 +62,7 @@ def list_enquiries(status: str | None = None, q: str | None = None, page_no: int
         r["products"] = "; ".join(f"{l.product_text} x {l.qty or '?'}" for l in lines)
         if q and q.lower() not in f"{e.id} {r['customer_name']} {r['products']}".lower():
             continue
+        r["sla"] = _enquiry_sla(db, e, db.get(Workflow, e.workflow_id) if e.workflow_id else None, p)
         items.append(r)
     return page(items, page_no, page_size)
 
@@ -65,6 +80,7 @@ def get_enquiry(eid: str, user: User = Depends(require("sales.read")), db: Sessi
     out["quotation"] = {"id": q.id, "version": q.version, "status": q.status, "grand_total": str(q.grand_total)} if q else None
     wf = db.get(Workflow, e.workflow_id) if e.workflow_id else None
     out["workflow"] = row(wf) if wf else None
+    out["sla"] = _enquiry_sla(db, e, wf, policies.get(db, "sla"))
     opp = db.execute(select(Opportunity).where(Opportunity.enquiry_id == e.id)).scalar_one_or_none()
     out["opportunity"] = row(opp) if opp else None
     return out
@@ -348,30 +364,86 @@ def list_followups(user: User = Depends(require("sales.read")), db: Session = De
     return {"items": out, "total": len(out)}
 
 
-class FollowupSend(BaseModel):
+class FollowupDraftIn(BaseModel):
     subject: str
     body: str
 
 
-@router.post("/followups/{fid}/send")
-def send_followup(fid: str, body: FollowupSend, user: User = Depends(require("sales.write")), db: Session = Depends(get_db)):
-    """API-22: the salesperson's send is the human approval for a follow-up (OQ-16); sent via execution service in thread."""
+def _followup(db: Session, user: User, fid: str) -> Followup:
     f = db.get(Followup, fid)
     if f is None or not _visible(user, f.owner_user_id):
         raise NotFound("follow-up not found")
-    if f.status not in {"drafted", "scheduled"}:
-        raise Conflict(f"follow-up is {f.status}", code="ILLEGAL_TRANSITION")
-    q = db.get(Quotation, f.quotation_id)
-    enq = db.get(Enquiry, q.enquiry_id)
-    audit.record(db, user.id, "followup.send_authorised", "followup", f.id, {"subject": body.subject})
-    out = mail.OutboundMail(mailbox="sales", to=q.contact_email, subject=body.subject, body=body.body, thread_id=enq.thread_id,
-                            in_reply_to=q.sent_message_id)
-    res = execution.execute_send(db, action_type="FUP_SEND", approval_action=None, approval_id=None, artifact_id=f.id,
-                                 artifact_version=f.quotation_version, execution_key=f"FUP_SEND|{f.id}|{q.contact_email}",
-                                 out=out, agent_id="AG-02", capability="SALES.FOLLOWUP_DRAFT", actor=user.id)
-    f.status = "sent"
+    return f
+
+
+def _followup_view(db: Session, f: Followup) -> dict:
+    return {**row(f), "content_hash": followups.followup_hash(db, f), "to": followups.followup_payload(db, f)["to"]}
+
+
+@router.get("/followups/{fid}")
+def get_followup(fid: str, user: User = Depends(require("sales.read")), db: Session = Depends(get_db)):
+    return _followup_view(db, _followup(db, user, fid))
+
+
+@router.put("/followups/{fid}/draft")
+def edit_followup(fid: str, body: FollowupDraftIn, request: Request, user: User = Depends(require("sales.write")),
+                  db: Session = Depends(get_db)):
+    """Edit subject/body (recipient is fixed to the quotation contact). A change is a new content version and
+    invalidates any approval of the previous text (S-2)."""
+    f = _followup(db, user, fid)
+    check_if_match(request, f.row_version)
+    followups.edit(db, f, body.subject, body.body, user)
     db.commit()
-    return {"followup_id": f.id, "execution_id": res.execution.id, "duplicate": res.duplicate}
+    return _followup_view(db, f)
+
+
+@router.post("/followups/{fid}/request-approval", status_code=201)
+def request_followup_approval(fid: str, user: User = Depends(require("sales.write")), db: Session = Depends(get_db)):
+    """Open AP-FUP-SEND for the exact current message (snapshot + SHA-256). Decide it via /approvals/{id}/decision."""
+    f = _followup(db, user, fid)
+    apr = followups.request_approval(db, f, user)
+    db.commit()
+    return {"followup_id": f.id, "approval_id": apr.id, "content_version": f.content_version,
+            "artifact_hash": apr.artifact_hash, "required_roles": apr.required_roles, "expires_at": apr.expires_at}
+
+
+class FollowupSendIn(BaseModel):
+    artifact_hash: str | None = None  # hash of the message the user saw; refused if the stored message differs
+
+
+@router.post("/followups/{fid}/send")
+def send_followup(fid: str, body: FollowupSendIn | None = None, user: User = Depends(require("sales.write")),
+                  db: Session = Depends(get_db)):
+    """API-22: send an APPROVED follow-up via the execution service, in the customer thread. The message is the
+    approved, stored one; there is no way to pass other text or another recipient here (S-2, F-01)."""
+    f = _followup(db, user, fid)
+    try:
+        res = followups.send(db, f, user, expected_hash=body.artifact_hash if body else None)
+    except SendDeferred as exc:  # P-01 §11: outside the send window -> scheduled resend, nothing sent now
+        db.rollback()
+        f = _followup(db, user, fid)
+        t = execution.queue_resend(db, exc, "SALES.SEND_FOLLOWUP", {"followup_id": f.id, "user_id": user.id}, user.id)
+        db.commit()
+        return JSONResponse(status_code=202, content=execution.deferred_response(exc, t, followup_id=f.id, approval_id=f.approval_id))
+    except ToolError:
+        db.commit()  # keep the failed execution, its audit entry and the owner's notification; then report the error
+        raise
+    db.commit()
+    return {"followup_id": f.id, "execution_id": res.execution.id, "duplicate": res.duplicate, "status": f.status,
+            "approval_id": f.approval_id}
+
+
+@router.get("/followups/{fid}/authorisation")
+def followup_authorisation(fid: str, user: User = Depends(require("sales.read")), db: Session = Depends(get_db)):
+    """Authorisation record: approver, role, time, exact message, version, approval, send result, trace (P-04 §8)."""
+    return followups.authorisation_record(db, _followup(db, user, fid))
+
+
+@router.get("/summary")
+def sales_summary(user: User = Depends(require("sales.read")), db: Session = Depends(get_db)):
+    """D-SAL tile figures aggregated in SQL (review M-10): correct at any volume, scoped like the lists, with as_of."""
+    owner = None if can(user, "sales.all_rows") else user.id
+    return reports.summary(db, owner, can_see_approvals=can(user, "approvals.read"))
 
 
 @router.get("/reports/{kind}")

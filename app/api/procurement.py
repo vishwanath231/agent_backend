@@ -11,17 +11,18 @@ from sqlalchemy.orm import Session
 
 from app.agents.procurement import capabilities as pc
 from app.agents.procurement import reports, service
-from app.api.deps import check_if_match, idempotent, page, require, row, rows
-from app.core.errors import Conflict, Invalid, NotFound
+from app.agents.procurement import supplier_followups as sfu
+from app.api.deps import can, check_if_match, idempotent, page, require, row, rows
+from app.core.errors import Conflict, Invalid, NotFound, SendDeferred, ToolError
 from app.core.money import D
 from app.db import get_db
 from app.models.master import Item, MaterialShortage
 from app.models.platform import MailMessage, User, Workflow
 from app.models.procurement import (
     Comparison, DelayRecord, PoConfirmation, PurchaseHistory, PurchaseOrder, PurchaseRequisition, PrLine, QualityIncident, Rfq,
-    RfqSupplier, Supplier, SupplierItem, SupplierQuotation,
+    RfqSupplier, Supplier, SupplierFollowup, SupplierItem, SupplierQuotation,
 )
-from app.platform import approvals, artifacts, audit, events, policies, workflow
+from app.platform import approvals, artifacts, audit, events, execution, policies, workflow
 from app.platform.runtime import PRIORITY, enqueue
 
 router = APIRouter(prefix="/api/v1/procurement", tags=["procurement"])
@@ -521,6 +522,97 @@ def get_delay(did: str, user: User = Depends(require("procurement.read")), db: S
     if d is None:
         raise NotFound("delay not found")
     return row(d)
+
+
+class SupplierFollowupDraftIn(BaseModel):
+    subject: str
+    body: str
+
+
+class SupplierFollowupSendIn(BaseModel):
+    artifact_hash: str | None = None  # hash of the message the user saw; refused if the stored message differs
+
+
+def _sfu(db: Session, sid: str) -> SupplierFollowup:
+    sf = db.get(SupplierFollowup, sid)
+    if sf is None:
+        raise NotFound("supplier follow-up not found")
+    return sf
+
+
+@router.get("/supplier-followups")
+def list_supplier_followups(rfq_id: str | None = None, po_id: str | None = None, delay_id: str | None = None,
+                            status: str | None = None, user: User = Depends(require("procurement.read")),
+                            db: Session = Depends(get_db)):
+    """S-3: supplier RFQ reminders and delay follow-ups with their approval / send state."""
+    q = select(SupplierFollowup).order_by(SupplierFollowup.created_at.desc())
+    for col, val in ((SupplierFollowup.rfq_id, rfq_id), (SupplierFollowup.po_id, po_id),
+                     (SupplierFollowup.delay_id, delay_id), (SupplierFollowup.status, status)):
+        if val:
+            q = q.where(col == val)
+    items = [sfu.view(db, sf) for sf in db.execute(q.limit(500)).scalars()]
+    return {"items": items, "total": len(items)}
+
+
+@router.get("/supplier-followups/{sid}")
+def get_supplier_followup(sid: str, user: User = Depends(require("procurement.read")), db: Session = Depends(get_db)):
+    return sfu.view(db, _sfu(db, sid))
+
+
+@router.put("/supplier-followups/{sid}/draft")
+def edit_supplier_followup(sid: str, body: SupplierFollowupDraftIn, request: Request,
+                           user: User = Depends(require("procurement.write")), db: Session = Depends(get_db)):
+    """Edit subject/body (recipient fixed to the supplier master address). A change is a new content version and
+    cancels or invalidates the approval of the previous text."""
+    sf = _sfu(db, sid)
+    check_if_match(request, sf.row_version)
+    sfu.edit(db, sf, body.subject, body.body, user)
+    db.commit()
+    return sfu.view(db, sf)
+
+
+@router.post("/supplier-followups/{sid}/request-approval", status_code=201)
+def request_supplier_followup_approval(sid: str, user: User = Depends(require("procurement.write")),
+                                       db: Session = Depends(get_db)):
+    sf = _sfu(db, sid)
+    apr = sfu.request_approval(db, sf, user)
+    db.commit()
+    return {"supplier_followup_id": sf.id, "approval_id": apr.id, "content_version": sf.content_version,
+            "artifact_hash": apr.artifact_hash, "required_roles": apr.required_roles, "expires_at": apr.expires_at}
+
+
+@router.post("/supplier-followups/{sid}/send")
+def send_supplier_followup(sid: str, body: SupplierFollowupSendIn | None = None,
+                           user: User = Depends(require("procurement.write")), db: Session = Depends(get_db)):
+    """Send an APPROVED supplier follow-up via the execution service in the RFQ / PO thread (S-3, PR-BR-07)."""
+    sf = _sfu(db, sid)
+    try:
+        res = sfu.send(db, sf, user, expected_hash=body.artifact_hash if body else None)
+    except SendDeferred as exc:  # P-01 §11: outside the send window -> scheduled resend, nothing sent now
+        db.rollback()
+        sf = _sfu(db, sid)
+        t = execution.queue_resend(db, exc, "PRC.SEND_SUPPLIER_FOLLOWUP", {"supplier_followup_id": sf.id, "user_id": user.id}, user.id)
+        db.commit()
+        return JSONResponse(status_code=202, content=execution.deferred_response(exc, t, supplier_followup_id=sf.id,
+                                                                                approval_id=sf.approval_id))
+    except ToolError:
+        db.commit()  # keep the failed execution, its audit entry and the notification; then report the error
+        raise
+    db.commit()
+    return {"supplier_followup_id": sf.id, "execution_id": res.execution.id, "duplicate": res.duplicate,
+            "status": sf.status, "approval_id": sf.approval_id}
+
+
+@router.get("/supplier-followups/{sid}/authorisation")
+def supplier_followup_authorisation(sid: str, user: User = Depends(require("procurement.read")),
+                                    db: Session = Depends(get_db)):
+    return sfu.authorisation_record(db, _sfu(db, sid))
+
+
+@router.get("/summary")
+def procurement_summary(user: User = Depends(require("procurement.read")), db: Session = Depends(get_db)):
+    """D-PRC tile figures aggregated in SQL (review M-10): correct at any volume, with as_of."""
+    return reports.summary(db, can_see_approvals=can(user, "approvals.read"))
 
 
 @router.get("/reports/{kind}")
