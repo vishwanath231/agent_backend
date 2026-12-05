@@ -14,7 +14,10 @@ BACKEND_DIR = Path(__file__).resolve().parents[2]
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=(".env",), env_prefix="", extra="ignore")
 
-    app_env: str = Field("development", description="development | test | demo | production")
+    # development | test | demo | pilot | production (docs/operations/environment-profiles.md). pilot and production are
+    # the "live" profiles: validate_profile() refuses demo data, fixture credentials, mock model output, insecure cookies
+    # and unauthorised external sends there. Any other value is refused (a typo must not skip the production checks).
+    app_env: str = Field("development", description="development | test | demo | pilot | production")
     # PostgreSQL only (ADR-013/014). Runtime identity = least-privilege application role (DML, no DDL):
     #   DATABASE_URL=postgresql+psycopg://agents_app:<pw>@localhost:5432/manufacturing_agents
     # Migrations run as the schema-owner role: MIGRATION_DATABASE_URL (falls back to DATABASE_URL).
@@ -35,6 +38,9 @@ class Settings(BaseSettings):
     # AND allow_external_send is true. No real external writes happen by default.
     mail_mode: str = "simulator"  # simulator | smtp | outlook
     allow_external_send: bool = False
+    # pilot/production: ALLOW_EXTERNAL_SEND=true is refused unless this names the owner's written authorisation (e.g. a
+    # change or approval reference). It is reported (never a secret) in /system/info and the configuration check.
+    external_send_authorization: str = ""
     # Recipients an external send may reach: comma-separated addresses and/or "@domain" entries. Outside production an
     # external send (smtp/outlook) is refused while this is empty, so a dev run cannot mail real customers or suppliers.
     mail_allowed_recipients: str = ""
@@ -61,7 +67,10 @@ class Settings(BaseSettings):
     outlook_poll_seconds: int = 60
     frontend_url: str = "http://localhost:5173"  # where the OAuth callback returns the browser
 
-    erp_mode: str = "fixture"  # fixture | live (live adapter not implemented: DP-01/DP-02)
+    erp_mode: str = "fixture"  # fixture only: the live adapter is not implemented (DP-01/DP-02), so "live" is refused
+    # pilot/production: the ERP adapter is a fixture and peer agents AG-03/05/08 are simulated stubs. Start-up is refused
+    # until this is set to true, so a live profile can never run on simulated integrations by accident.
+    allow_simulated_integrations: bool = False
 
     # LLM access (docs/architecture/llm-gateway.md). Two modes, chosen explicitly:
     #   mock    = deterministic fixture extractors, no network, no key (development, tests, demos)
@@ -102,6 +111,9 @@ class Settings(BaseSettings):
     # so a procurement backlog always leaves a worker for sales and vice versa.
     worker_max_inflight_per_agent: int = 0
     run_scheduler: bool = True
+    # Graceful shutdown: how long stop() waits for tasks in progress to finish. A task still running after that keeps its
+    # lease and is re-queued by JOB-12 when the lease expires (execution keys make the retry safe).
+    worker_shutdown_grace_s: float = 20.0
 
     # Security
     session_ttl_hours: int = 12
@@ -110,6 +122,10 @@ class Settings(BaseSettings):
     lockout_failures: int = 5
     cookie_secure: bool = False
     cors_origins: str = "http://localhost:5173"
+    # Largest request body accepted (bytes). nginx allows 25 MiB on /api/; this also protects a directly reached API.
+    max_request_bytes: int = 26 * 1024 * 1024
+    # /metrics (Prometheus text) needs "Authorization: Bearer <token>" when set. It is never proxied by the console.
+    metrics_token: SecretStr = SecretStr("")
 
     # Load the Chapter 13 demo users and fixture master data at start-up (idempotent). Never in production.
     seed_demo_data: bool = False
@@ -119,7 +135,15 @@ class Settings(BaseSettings):
     def is_dev(self) -> bool:
         return self.app_env in {"development", "test", "demo"}
 
+    @property
+    def is_live(self) -> bool:
+        """pilot or production: real users, real business data, the strict profile checks."""
+        return self.app_env in LIVE_ENVS
 
+
+APP_ENVS = ("development", "test", "demo", "pilot", "production")
+LIVE_ENVS = frozenset({"pilot", "production"})
+MAIL_MODES = ("simulator", "smtp", "outlook")
 LLM_MODES = {"mock", "gateway"}
 LLM_RUNTIMES = {"langchain", "sdk"}
 # LangSmith / LangChain tracing would send prompts (customer and supplier business data) to a third party.
@@ -176,9 +200,157 @@ def _check_llm(s: Settings) -> None:
                 raise RuntimeError(f"{name} must not be set for the application: the provider key belongs to the gateway only")
 
 
+def _url_part(url: str, part: str) -> str:
+    from urllib.parse import urlparse
+
+    u = urlparse(url)
+    if part == "db":
+        return u.path.rstrip("/").rsplit("/", 1)[-1]
+    if part == "host":
+        return u.hostname or ""
+    return u.username or ""
+
+
+def _weak_secret(v: str) -> str | None:
+    if len(v) < 32:
+        return "shorter than 32 characters"
+    low = v.lower()
+    if any(p in low for p in ("change", "example", "placeholder", "secret", "password")):
+        return "looks like a placeholder"
+    if len(set(v)) < 10:
+        return "too few distinct characters"
+    return None
+
+
+def validate_profile(s: Settings) -> list[tuple[str, str, str]]:
+    """Fail-safe check of the whole configuration for its APP_ENV profile (docs/operations/environment-profiles.md).
+
+    Returns (level, setting, message) tuples; any "error" refuses start-up. Never includes a secret value."""
+    out: list[tuple[str, str, str]] = []
+
+    def err(k: str, m: str) -> None:
+        out.append(("error", k, m))
+
+    def warn(k: str, m: str) -> None:
+        out.append(("warning", k, m))
+
+    if s.app_env not in APP_ENVS:
+        err("APP_ENV", f"must be one of {', '.join(APP_ENVS)}, got {s.app_env!r} (an unknown value would skip the live-profile checks)")
+        return out
+    if s.mail_mode not in MAIL_MODES:
+        err("MAIL_MODE", f"must be one of {', '.join(MAIL_MODES)}, got {s.mail_mode!r}")
+    if s.erp_mode != "fixture":
+        err("ERP_MODE", "only 'fixture' exists: the live ERP adapter is not implemented (DP-01/DP-02)")
+    origins = [o.strip() for o in s.cors_origins.split(",") if o.strip()]
+    if "*" in origins:
+        err("CORS_ORIGINS", "'*' is never allowed: the session cookie is sent with credentialed requests")
+    if s.max_request_bytes < 1024 * 1024:
+        err("MAX_REQUEST_BYTES", "must be at least 1 MiB (attachments and evidence files are uploaded through the API)")
+    if s.session_ttl_hours < 1:
+        err("SESSION_TTL_HOURS", "must be at least 1")
+    if not s.is_live:
+        return out
+
+    # ---- pilot / production
+    why = _weak_secret(s.secret_key)
+    if why:
+        err("SECRET_KEY", f"{why}; generate one with: python -c \"import secrets;print(secrets.token_hex(32))\"")
+    if not s.cookie_secure:
+        err("COOKIE_SECURE", "must be true: the session and CSRF cookies may travel only over HTTPS")
+    if s.session_ttl_hours > 12:
+        err("SESSION_TTL_HOURS", "must be 12 or less: users re-authenticate at least every 12 hours (OWASP ASVS 3.3.2)")
+    if s.seed_demo_data:
+        err("SEED_DEMO_DATA", "must be false: demo users and fixture records are not business data")
+    if s.demo_password:
+        err("DEMO_PASSWORD", "must be empty: it is the shared password of the seeded demo users (a fixture credential)")
+    if s.llm_mode != "gateway":
+        err("LLM_MODE", "must be gateway: mock mode answers with fixture extractions, not with the model")
+    for o in origins:
+        if not o.startswith("https://"):
+            err("CORS_ORIGINS", f"{o}: only https origins are allowed (normally none: the console is same-origin)")
+    if _url_part(s.database_url, "db").endswith("_test"):
+        err("DATABASE_URL", "points at a _test database, which the test suite empties")
+    if s.test_database_url:
+        warn("TEST_DATABASE_URL", "set in a live environment; nothing here uses it, remove it")
+    if s.migration_database_url:
+        warn("MIGRATION_DATABASE_URL", "the API process should hold only its own role's URL; migrations run as a separate job")
+    if not s.allow_simulated_integrations:
+        err("ALLOW_SIMULATED_INTEGRATIONS", "must be set to true to start: the ERP adapter is a fixture (SIM-ERP references) and "
+            "peer agents AG-03/AG-05/AG-08 are simulated. Set it only with the owner's acceptance for this environment")
+    else:
+        warn("ALLOW_SIMULATED_INTEGRATIONS", "true: ERP and peer agents AG-03/AG-05/AG-08 are simulated (data_mode=simulated)")
+    if s.allow_external_send:
+        if not s.external_send_authorization.strip():
+            err("EXTERNAL_SEND_AUTHORIZATION", "ALLOW_EXTERNAL_SEND=true needs the reference of the owner's written authorisation")
+        if not s.mail_allowed_recipients.strip():
+            if s.app_env == "pilot":
+                err("MAIL_ALLOWED_RECIPIENTS", "a pilot sends only to named recipients: set the allowlist")
+            else:
+                warn("MAIL_ALLOWED_RECIPIENTS", "empty: production may send to any recipient once a send is approved")
+        if s.mail_mode == "simulator":
+            warn("ALLOW_EXTERNAL_SEND", "true, but MAIL_MODE=simulator: approved messages still stay in the simulator outbox")
+        if s.mail_mode == "smtp" and not s.smtp_host:
+            err("SMTP_HOST", "MAIL_MODE=smtp with ALLOW_EXTERNAL_SEND=true needs SMTP_HOST")
+    else:
+        warn("ALLOW_EXTERNAL_SEND", "false: approved messages are kept in the simulator outbox, nothing leaves the system")
+    if s.outlook_enabled:
+        missing = [n for n, v in (("OUTLOOK_CLIENT_ID", s.outlook_client_id), ("OUTLOOK_EMAIL", s.outlook_email),
+                                  ("OUTLOOK_CLIENT_SECRET", s.outlook_client_secret.get_secret_value())) if not v]
+        if missing:
+            err("OUTLOOK_ENABLED", f"needs {', '.join(missing)}")
+        if not s.outlook_redirect_uri.startswith("https://"):
+            err("OUTLOOK_REDIRECT_URI", "must be an https URL in a live environment")
+    if not s.run_workers:
+        warn("RUN_WORKERS", "false: this process runs no tasks; another process must (python -m app.service worker)")
+    if not s.run_scheduler:
+        warn("RUN_SCHEDULER", "false: lease recovery, approval expiry and SLA jobs need another process (python -m app.service scheduler)")
+    host = _url_part(s.database_url, "host")
+    if host and host not in {"localhost", "127.0.0.1", "::1"} and "sslmode=" not in s.database_url:
+        warn("DATABASE_URL", f"no sslmode for the network host {host}: use sslmode=verify-full, or a private network/socket")
+    if not s.metrics_token.get_secret_value():
+        warn("METRICS_TOKEN", "empty: /metrics answers anyone who reaches the API port (the console never proxies it)")
+    return out
+
+
+def summary(s: Settings) -> dict:
+    """The effective profile without secret values (configuration check, start-up log)."""
+    def present(v) -> str:
+        v = v.get_secret_value() if isinstance(v, SecretStr) else v
+        return "set" if v else "empty"
+
+    sends = "simulator"
+    if s.allow_external_send and s.mail_mode == "smtp" and s.smtp_host:
+        sends = "smtp"
+    elif s.allow_external_send and s.mail_mode == "outlook" and s.outlook_enabled:
+        sends = "outlook"
+    return {
+        "app_env": s.app_env, "live_profile": s.is_live,
+        "database": {"host": _url_part(s.database_url, "host"), "name": _url_part(s.database_url, "db"),
+                     "user": _url_part(s.database_url, "user")},
+        "secret_key": f"{'set' if s.secret_key else 'empty'} ({len(s.secret_key)} chars)",
+        "cookie_secure": s.cookie_secure, "session_ttl_hours": s.session_ttl_hours, "cors_origins": s.cors_origins,
+        "seed_demo_data": s.seed_demo_data, "demo_password": present(s.demo_password),
+        "llm_mode": s.llm_mode, "llm_runtime": s.llm_runtime, "litellm_base_url": s.litellm_base_url,
+        "agent_keys": {"sales": present(s.litellm_sales_api_key), "procurement": present(s.litellm_procurement_api_key)},
+        "mail_mode": s.mail_mode, "outbound_adapter": sends, "allow_external_send": s.allow_external_send,
+        "external_send_authorization": s.external_send_authorization or None,
+        "mail_allowed_recipients": len([r for r in s.mail_allowed_recipients.split(",") if r.strip()]),
+        "outlook_enabled": s.outlook_enabled, "erp_mode": s.erp_mode, "allow_simulated_integrations": s.allow_simulated_integrations,
+        "run_workers": s.run_workers, "worker_count": s.worker_count, "run_scheduler": s.run_scheduler,
+        "metrics_token": present(s.metrics_token), "max_request_bytes": s.max_request_bytes,
+    }
+
+
+def _normalise(s: Settings) -> None:
+    s.app_env = (s.app_env or "").strip().lower()
+    s.mail_mode = (s.mail_mode or "").strip().lower()
+    s.erp_mode = (s.erp_mode or "").strip().lower()
+
+
 @lru_cache
 def get_settings() -> Settings:
     s = Settings()
+    _normalise(s)
     if not s.secret_key:
         if s.app_env in {"development", "test"}:
             import secrets
@@ -196,4 +368,54 @@ def get_settings() -> Settings:
     if s.app_env == "production" and s.seed_demo_data:
         raise RuntimeError("SEED_DEMO_DATA must be false in production (demo users and fixture data are not business data)")
     _check_llm(s)
+    errors = [f"{k}: {m}" for level, k, m in validate_profile(s) if level == "error"]
+    if errors:
+        raise RuntimeError(f"configuration refused for APP_ENV={s.app_env!r} "
+                           f"(python -m app.core.config check lists every problem):\n  - " + "\n  - ".join(errors))
     return s
+
+
+def check(argv: list[str] | None = None) -> int:
+    """`python -m app.core.config check [--json]`: validate the environment without starting anything.
+    Exit 0 = start-up would be accepted, 1 = refused. Prints no secret values."""
+    import json
+    import sys
+
+    argv = list(sys.argv[1:] if argv is None else argv)
+    problems: list[tuple[str, str, str]] = []
+    info: dict = {}
+    try:
+        s = Settings()
+        _normalise(s)
+        info = summary(s)
+        try:
+            _check_llm(s)
+        except RuntimeError as e:
+            problems.append(("error", "LLM", str(e)))
+        if not s.secret_key and s.app_env not in {"development", "test"}:
+            problems.append(("error", "SECRET_KEY", "must be set outside development/test"))
+        if not s.database_url.startswith("postgresql"):
+            problems.append(("error", "DATABASE_URL", "must be a PostgreSQL URL"))
+        problems += [p for p in validate_profile(s) if p not in problems]
+    except Exception as e:  # noqa: BLE001 - report, do not crash the check
+        problems.append(("error", "settings", str(e)))
+    ok = not any(level == "error" for level, _, _ in problems)
+    if "--json" in argv:
+        print(json.dumps({"accepted": ok, "profile": info, "problems": [dict(zip(("level", "setting", "message"), p)) for p in problems]},
+                         indent=2))
+    else:
+        for k, v in info.items():
+            print(f"{k:30} {v}")
+        print()
+        for level, k, m in problems:
+            print(f"{level.upper():8} {k}: {m}")
+        print(f"\nstart-up {'ACCEPTED' if ok else 'REFUSED'} for APP_ENV={info.get('app_env')!r}")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    import sys
+
+    if sys.argv[1:2] != ["check"]:
+        raise SystemExit("usage: python -m app.core.config check [--json]")
+    raise SystemExit(check(sys.argv[2:]))

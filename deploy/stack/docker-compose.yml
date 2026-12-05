@@ -1,0 +1,199 @@
+# Isolated full-stack environment for deployment rehearsal (docs/operations/deployment-runbook.md). NOT a production
+# deployment and not the hosting decision (OQ-27): it validates the procedures (build, configuration check, migration,
+# start-up order, health/readiness, user provisioning, restart and recovery, backup and restore, rollback) on one host,
+# using only synthetic data and the deterministic mock model upstream. No token is spent, no mail leaves, no ERP.
+#
+# Everything is built from the three repositories' own files: agent-backend/Dockerfile, agent-frontend/Dockerfile,
+# the pinned LiteLLM image with ../litellm-gateway's config.yaml, guardrails, keys.yaml and scripts.
+# All published ports bind to 127.0.0.1. Secrets come from a generated env file outside the repository:
+#
+#   python deploy/stack/smoke.py env --out <dir>/stack.env            # random secrets, never committed
+#   docker compose -p agents-rehearsal --env-file <dir>/stack.env -f deploy/stack/docker-compose.yml up -d --build --wait
+#   python deploy/stack/smoke.py check --env <dir>/stack.env           # end-to-end checks through nginx
+#   docker compose -p agents-rehearsal -f deploy/stack/docker-compose.yml down -v   # removes the throw-away volumes
+#
+# APP_PROFILE selects the application profile file (deploy/stack/rehearsal.env = demo data, or a pilot/production file).
+name: agents-stack
+
+x-litellm-image: &litellm_image ghcr.io/berriai/litellm:v1.112.1@sha256:2a7674629d3fe9307c7906a2d72488de6a875e27228fbe0332756753ec4d24b2
+
+x-backend: &backend
+  build: {context: ../.., dockerfile: Dockerfile}
+  image: agent-backend:${BACKEND_TAG:-stack}
+
+x-app-db: &app_db
+  DATABASE_URL: postgresql+psycopg://agents_app:${DB_APP_PASSWORD:?}@db:5432/manufacturing_agents
+  MIGRATION_DATABASE_URL: ""
+  TEST_DATABASE_URL: ""
+
+services:
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: agents_admin
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?}
+      POSTGRES_DB: postgres
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+      DB_MIGRATOR_PASSWORD: ${DB_MIGRATOR_PASSWORD:?}
+      DB_APP_PASSWORD: ${DB_APP_PASSWORD:?}
+      DB_READONLY_PASSWORD: ${DB_READONLY_PASSWORD:?}
+    volumes:
+      - pg-data:/var/lib/postgresql
+      - ../postgres/initdb:/docker-entrypoint-initdb.d:ro       # roles agents_migrator/app/readonly + databases
+      - ${BACKUP_DIR:-./.backups}:/backups                      # db_backup drills write here (outside the image)
+    ports: ["127.0.0.1:${DB_PORT_HOST:-15432}:5432"]          # backup/restore drill with the host's PostgreSQL 18 tools
+    healthcheck:
+      # TCP, not the socket: during first-time initialisation the entrypoint's temporary server answers on the socket only,
+      # so a socket check would report healthy before the real server accepts connections (seen in the rehearsal).
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U agents_admin -d manufacturing_agents"]
+      interval: 2s
+      retries: 60
+    stop_grace_period: 30s
+
+  gateway-db-init:   # role litellm_gateway + schema litellm in manufacturing_agents (the gateway's own idempotent script)
+    image: postgres:18-alpine
+    depends_on: {db: {condition: service_healthy}}
+    environment:
+      PGHOST: db
+      PGUSER: agents_admin
+      PGPASSWORD: ${POSTGRES_ADMIN_PASSWORD:?}
+      LITELLM_DB_PASSWORD: ${LITELLM_DB_PASSWORD:?}
+    volumes: ["../../../litellm-gateway/scripts:/s:ro"]
+    entrypoint: ["sh", "/s/init-litellm-db.sh"]
+    restart: "no"
+
+  mock-upstream:     # deterministic Anthropic Messages API stand-in: the ONLY fake part of the model path
+    image: *litellm_image
+    entrypoint: ["python", "/mock/server.py"]
+    environment:
+      MOCK_PROVIDER_KEY: ${MOCK_PROVIDER_KEY:?}
+      MOCK_KNOWN_MODELS: claude-haiku-5-5,claude-sonnet-5-5
+    volumes: ["../../../litellm-gateway/mock-anthropic:/mock:ro"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8080/health')"]
+      interval: 2s
+      retries: 30
+
+  gateway:           # LiteLLM, same config.yaml, guardrails and start-up path as the gateway project
+    image: *litellm_image
+    entrypoint: ["sh", "/etc/litellm/scripts/start-litellm.sh"]
+    depends_on:
+      gateway-db-init: {condition: service_completed_successfully}
+      mock-upstream: {condition: service_healthy}
+    environment:
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?}
+      LLM_UPSTREAM: anthropic
+      ANTHROPIC_API_KEY: ${MOCK_PROVIDER_KEY:?}
+      ANTHROPIC_API_BASE: http://mock-upstream:8080
+      LITELLM_DB_PASSWORD: ${LITELLM_DB_PASSWORD:?}
+      CLAUDE_FAST_MODEL: claude-haiku-5-5
+      CLAUDE_STANDARD_MODEL: claude-sonnet-5-5
+      CLAUDE_REASONING_MODEL: claude-sonnet-5-5
+      DATABASE_URL: postgresql://litellm_gateway:${LITELLM_DB_PASSWORD:?}@db:5432/manufacturing_agents?schema=litellm
+      LITELLM_DATABASE_URL: postgresql://litellm_gateway:${LITELLM_DB_PASSWORD:?}@db:5432/manufacturing_agents?schema=litellm
+      DISABLE_ADMIN_UI: "True"
+      LITELLM_LOG: INFO
+      JSON_LOGS: "True"
+      LITELLM_TELEMETRY: "False"
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"
+    volumes:
+      - ../../../litellm-gateway/config.yaml:/etc/litellm/config.yaml:ro
+      - ../../../litellm-gateway/guardrails:/etc/litellm/guardrails:ro
+      - ../../../litellm-gateway/scripts:/etc/litellm/scripts:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:4000/health/readiness')"]
+      interval: 5s
+      timeout: 5s
+      start_period: 120s
+      retries: 60
+
+  gateway-provision: # agent virtual keys with budgets and limits from keys.yaml (pilot values: deploy/profiles/pilot.gateway.env.example)
+    image: *litellm_image
+    depends_on: {gateway: {condition: service_healthy}}
+    env_file: [ "${GATEWAY_LIMITS:-./rehearsal.gateway.env}" ]
+    environment:
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?}
+      LITELLM_SALES_API_KEY: ${LITELLM_SALES_API_KEY:?}
+      LITELLM_PROCUREMENT_API_KEY: ${LITELLM_PROCUREMENT_API_KEY:?}
+    volumes:
+      - ../../../litellm-gateway/keys.yaml:/etc/litellm/keys.yaml:ro
+      - ../../../litellm-gateway/scripts:/etc/litellm/scripts:ro
+    entrypoint: ["python", "/etc/litellm/scripts/provision_keys.py", "--config", "/etc/litellm/keys.yaml", "--base-url", "http://gateway:4000"]
+    restart: "no"
+
+  migrate:           # one-shot: alembic upgrade head as the schema owner (validates the same profile first)
+    <<: *backend
+    depends_on: {db: {condition: service_healthy}}
+    env_file: [ "${APP_PROFILE:-./rehearsal.env}" ]
+    environment:
+      SECRET_KEY: ${SECRET_KEY:?}
+      MIGRATION_DATABASE_URL: postgresql+psycopg://agents_migrator:${DB_MIGRATOR_PASSWORD:?}@db:5432/manufacturing_agents
+      DATABASE_URL: postgresql+psycopg://agents_migrator:${DB_MIGRATOR_PASSWORD:?}@db:5432/manufacturing_agents
+      LITELLM_SALES_API_KEY: ${LITELLM_SALES_API_KEY:?}
+      LITELLM_PROCUREMENT_API_KEY: ${LITELLM_PROCUREMENT_API_KEY:?}
+      METRICS_TOKEN: ${METRICS_TOKEN:?}
+    command: ["python", "-m", "app.migrate"]
+    restart: "no"
+
+  api:
+    <<: *backend
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      gateway-provision: {condition: service_completed_successfully}
+    env_file: [ "${APP_PROFILE:-./rehearsal.env}" ]
+    environment:
+      <<: *app_db
+      SECRET_KEY: ${SECRET_KEY:?}
+      DEMO_PASSWORD: ${DEMO_PASSWORD:-}
+      LITELLM_BASE_URL: http://gateway:4000
+      LITELLM_SALES_API_KEY: ${LITELLM_SALES_API_KEY:?}
+      LITELLM_PROCUREMENT_API_KEY: ${LITELLM_PROCUREMENT_API_KEY:?}
+      METRICS_TOKEN: ${METRICS_TOKEN:?}
+      RUN_WORKERS: ${API_RUN_WORKERS:-true}
+      RUN_SCHEDULER: ${API_RUN_SCHEDULER:-true}
+      FORWARDED_ALLOW_IPS: 172.29.0.10        # only the console's nginx (fixed address below) may set X-Forwarded-For
+    networks: {default: {ipv4_address: 172.29.0.20}}
+    ports: ["127.0.0.1:${API_PORT:-18000}:8000"]   # health, readiness and metrics checks from the host only
+    volumes: ["app-data:/data", "${BACKUP_DIR:-./.backups}:/backups"]
+    stop_grace_period: 45s
+    restart: unless-stopped
+
+  worker:            # optional (profile "split"): workers + scheduler in their own process; set API_RUN_WORKERS/SCHEDULER=false
+    <<: *backend
+    profiles: ["split"]
+    depends_on: {api: {condition: service_healthy}}
+    env_file: [ "${APP_PROFILE:-./rehearsal.env}" ]
+    environment:
+      <<: *app_db
+      SECRET_KEY: ${SECRET_KEY:?}
+      LITELLM_BASE_URL: http://gateway:4000
+      LITELLM_SALES_API_KEY: ${LITELLM_SALES_API_KEY:?}
+      LITELLM_PROCUREMENT_API_KEY: ${LITELLM_PROCUREMENT_API_KEY:?}
+      METRICS_TOKEN: ${METRICS_TOKEN:?}
+    command: ["python", "-m", "app.service", "all", "--health-port", "8099"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8099/healthz', timeout=4).status==200 else 1)"]
+      interval: 10s
+      start_period: 30s
+    volumes: ["app-data:/data"]
+    stop_grace_period: 45s
+    restart: unless-stopped
+
+  web:
+    build: {context: ../../../agent-frontend}
+    image: agent-frontend:${FRONTEND_TAG:-stack}
+    depends_on: {api: {condition: service_healthy}}
+    environment:
+      API_UPSTREAM: http://api:8000
+    networks: {default: {ipv4_address: 172.29.0.10}}
+    ports: ["127.0.0.1:${WEB_PORT:-18080}:8080"]
+    restart: unless-stopped
+
+networks:
+  default:
+    ipam:
+      config: [{subnet: 172.29.0.0/24}]
+
+volumes:
+  pg-data:
+  app-data:

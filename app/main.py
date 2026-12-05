@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+from functools import lru_cache
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -56,10 +57,32 @@ def init_data() -> None:
             log.info("seeded %d row(s) (%s)", n, "system + demo" if s.seed_demo_data else "system")
 
 
+def check_environment() -> None:
+    """Start-up report of the effective profile (no secret values) and, in pilot/production, the least-privilege check
+    of the database role: an API connected as the schema owner or a superuser refuses to start."""
+    import json
+
+    from app.core.config import summary, validate_profile
+    from app.db import engine
+    from app.platform import ops
+
+    s = get_settings()
+    log.info("configuration profile %s", json.dumps(summary(s), default=str))
+    for level, key, msg in validate_profile(s):
+        if level == "warning":
+            log.warning("configuration %s: %s", key, msg)
+    if s.is_live:
+        with engine().connect() as c:
+            problems = ops.db_role_problems(c)
+        if problems:
+            raise RuntimeError("database role refused for a live profile: " + "; ".join(problems))
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     s = get_settings()
     setup_logging()
+    check_environment()
     load_agents()
     init_data()
     pool = sched = None
@@ -73,19 +96,51 @@ async def lifespan(app: FastAPI):
 
         sched = Scheduler()
         sched.start()
+    app.state.worker_pool, app.state.scheduler = pool, sched
+    log.info("started: workers=%s scheduler=%s", pool.count if pool else 0, bool(sched))
     yield
-    if pool:
-        pool.stop()
+    log.info("shutting down: claiming no new tasks, waiting up to %.0f s for tasks in progress", s.worker_shutdown_grace_s)
     if sched:
         sched.stop()
+    if pool:
+        pool.stop(s.worker_shutdown_grace_s)
+    from app.db import dispose_engine
+
+    dispose_engine()
+    log.info("shutdown complete")
+
+
+class BodyLimit:
+    """Refuse request bodies over MAX_REQUEST_BYTES (413) and bodies without a length (411), before the app reads them."""
+
+    def __init__(self, app, max_bytes: int):
+        self.app, self.max_bytes = app, max_bytes
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["method"] in {"POST", "PUT", "PATCH"}:
+            h = dict(scope["headers"])
+            cl = h.get(b"content-length", b"").decode()
+            status = None
+            if not cl and b"chunked" in h.get(b"transfer-encoding", b"").lower():
+                status, code, title = 411, "LENGTH_REQUIRED", "request body without Content-Length"
+            elif cl.isdigit() and int(cl) > self.max_bytes:
+                status, code, title = 413, "PAYLOAD_TOO_LARGE", f"request body larger than {self.max_bytes} bytes"
+            if status:
+                resp = JSONResponse({"type": "about:blank", "title": title, "status": status, "code": code},
+                                    status_code=status, media_type="application/problem+json")
+                return await resp(scope, receive, send)
+        return await self.app(scope, receive, send)
 
 
 def create_app() -> FastAPI:
     s = get_settings()
+    # API documentation and the OpenAPI schema only in development/test/demo (they map every route for an attacker)
     app = FastAPI(title="AG-02 Sales & AG-04 Procurement Agents", version="0.1.0", lifespan=lifespan,
-                  docs_url="/api/docs" if s.is_dev else None, openapi_url="/api/openapi.json")
+                  docs_url="/api/docs" if s.is_dev else None, redoc_url=None,
+                  openapi_url="/api/openapi.json" if s.is_dev else None)
     app.add_middleware(CORSMiddleware, allow_origins=[o.strip() for o in s.cors_origins.split(",") if o.strip()],
                        allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+    app.add_middleware(BodyLimit, max_bytes=s.max_request_bytes)
 
     @app.middleware("http")
     async def trace_and_limits(request: Request, call_next):
@@ -104,6 +159,12 @@ def create_app() -> FastAPI:
         resp.headers["X-Frame-Options"] = "DENY"
         resp.headers["Referrer-Policy"] = "same-origin"
         resp.headers["Content-Security-Policy"] = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'"
+        resp.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        resp.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+        if s.cookie_secure:  # served over HTTPS (required in pilot/production)
+            resp.headers["Strict-Transport-Security"] = "max-age=31536000"
+        if request.url.path.startswith("/api/") and "cache-control" not in resp.headers:
+            resp.headers["Cache-Control"] = "no-store"  # business data never stays in browser or proxy caches
         return resp
 
     @app.exception_handler(AppError)
@@ -129,26 +190,71 @@ def create_app() -> FastAPI:
         return {"status": "ok"}
 
     @app.get("/readyz")
-    def readyz():
+    def readyz(request: Request):
+        """Readiness: database reachable, schema at the code's head revision, and this process's workers and scheduler
+        running when enabled. 503 otherwise. No secrets, no business data."""
+        from app import migrate
         from app.db import engine
 
-        with engine().connect() as c:
-            c.execute(text("SELECT 1"))
-        return {"status": "ready"}
+        checks: dict[str, str] = {}
+        ok = True
+        try:
+            with engine().connect() as c:
+                c.execute(text("SELECT 1"))
+                rev = migrate.current_revision(c)
+            checks["database"] = "ok"
+            head = _head_revision()
+            checks["schema"] = "ok" if rev == head else f"at {rev}, code needs {head}"
+            ok = rev == head
+        except Exception:  # noqa: BLE001
+            log.exception("readiness: database check failed")
+            checks["database"], ok = "unreachable", False
+        pool, sched = getattr(request.app.state, "worker_pool", None), getattr(request.app.state, "scheduler", None)
+        if s.run_workers:
+            alive = pool.alive() if pool else 0
+            checks["workers"] = f"{alive}/{s.worker_count} running"
+            ok = ok and alive == s.worker_count
+        if s.run_scheduler:
+            checks["scheduler"] = "running" if sched and sched.alive() else "stopped"
+            ok = ok and checks["scheduler"] == "running"
+        body = {"status": "ready" if ok else "not_ready", "checks": checks}
+        return JSONResponse(body, status_code=200 if ok else 503)
 
     @app.get("/metrics", response_class=PlainTextResponse)
-    def prom_metrics():
-        """Prometheus text format; bind to an internal network in production."""
+    def prom_metrics(request: Request):
+        """Prometheus text format. Never proxied by the console; with METRICS_TOKEN set it needs that bearer token."""
+        import hmac
+
         from app.api.platform import collect_metrics
         from app.db import SessionLocal
+        from app.platform import ops
 
+        token = s.metrics_token.get_secret_value()
+        if token and not hmac.compare_digest(request.headers.get("authorization", "").encode(), f"Bearer {token}".encode()):
+            return PlainTextResponse("unauthorised\n", status_code=401)
         with SessionLocal() as db:
             m = collect_metrics(db)
+            snap = ops.snapshot(db)
         lines = [f'app_tasks{{status="{k}"}} {v}' for k, v in m["tasks_by_status"].items()]
         lines += [f"app_queue_depth {m['queue_depth']}", f"app_queue_oldest_age_seconds {m['queue_oldest_age_s']}",
                   f"app_approvals_pending {m['approvals_pending']}", f"app_llm_cost_inr {m['llm_cost_inr']}",
                   f"app_tool_errors_total {m['tool_errors']}", f"app_events_dead_letter {m['events_dead_letter']}"]
         lines += _llm_metric_lines()
+        pool, sched = getattr(request.app.state, "worker_pool", None), getattr(request.app.state, "scheduler", None)
+        hb = snap["scheduler"]["heartbeat_age_s"]
+        audit_ok = {"ok": 1, "error": 0}.get(snap["audit"]["last_status"] or "", -1)
+        lines += [f"app_workers_alive {pool.alive() if pool else 0}", f"app_scheduler_alive {int(bool(sched and sched.alive()))}",
+                  f"app_scheduler_heartbeat_age_seconds {-1 if hb is None else hb}",
+                  f"app_jobs_in_error {len(snap['scheduler']['jobs_in_error'])}",
+                  f"app_tasks_expired_leases {snap['queue']['expired_leases']}",
+                  f"app_approvals_oldest_pending_age_seconds {snap['approvals']['oldest_pending_age_s'] or 0}",
+                  f"app_executions_failed_24h {snap['executions_24h']['by_status'].get('failed', 0)}",
+                  f"app_executions_pending_too_long {snap['executions_24h']['pending_too_long']}",
+                  f"app_llm_guardrail_blocks_24h {snap['llm_24h']['guardrail_blocked']}",
+                  f"app_llm_budget_used_ratio {snap['llm_budget_today']['ratio'] or 0}",
+                  f"app_sla_breaches_open {snap['sla_breaches_open']}",
+                  f"app_emergency_stop {int(snap['emergency_stop'])}",
+                  f"app_audit_chain_last_verification {audit_ok}"]
         return "\n".join(lines) + "\n"
 
     def _llm_metric_lines() -> list[str]:
@@ -181,6 +287,13 @@ def create_app() -> FastAPI:
     # The React console is a separate service (agent-frontend repository). It serves the UI and reverse-proxies
     # /api to this API, so browsers stay same-origin (session cookie + CSRF header work without third-party cookies).
     return app
+
+
+@lru_cache
+def _head_revision() -> str:
+    from app import migrate
+
+    return migrate.head_revision()
 
 
 app = create_app()

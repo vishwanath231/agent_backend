@@ -24,6 +24,40 @@ def verify_password(hash_: str, pw: str) -> bool:
         return False
 
 
+_DUMMY_HASH: list[str] = []
+
+
+def burn_password_check(pw: str) -> None:
+    """Spend the same Argon2 time as a real check when the account does not exist, so response time does not reveal
+    which e-mail addresses have accounts."""
+    if not _DUMMY_HASH:
+        _DUMMY_HASH.append(_ph.hash(secrets.token_urlsafe(16)))
+    verify_password(_DUMMY_HASH[0], pw)
+
+
+# Password rules for accounts created or reset by an administrator (scripts/manage_users.py). Length over composition
+# (NIST SP 800-63B §5.1.1): at least 12 characters, not a well-known password, not derived from the account's e-mail.
+PASSWORD_MIN_LENGTH = 12
+PASSWORD_MAX_LENGTH = 128
+_COMMON = {"password", "password1", "password123", "passw0rd", "123456789012", "qwertyuiop12", "letmein12345", "welcome12345",
+           "changeme1234", "administrator", "admin1234567", "iloveyou1234", "manufacturing", "procurement1", "sales1234567"}
+
+
+def password_problems(pw: str, email: str = "") -> list[str]:
+    out = []
+    if len(pw) < PASSWORD_MIN_LENGTH:
+        out.append(f"at least {PASSWORD_MIN_LENGTH} characters")
+    if len(pw) > PASSWORD_MAX_LENGTH:
+        out.append(f"at most {PASSWORD_MAX_LENGTH} characters")
+    low = pw.lower()
+    if low in _COMMON or len(set(pw)) < 5:
+        out.append("not a common or repetitive password")
+    local = email.split("@", 1)[0].lower()
+    if len(local) >= 4 and local in low:
+        out.append("must not contain the e-mail name")
+    return out
+
+
 def new_token() -> tuple[str, str]:
     """Returns (raw token for cookie, sha256 stored server-side)."""
     raw = secrets.token_urlsafe(32)

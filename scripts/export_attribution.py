@@ -6,6 +6,8 @@ only: no prompt, response, prompt hash, document text or credential.
 """
 from __future__ import annotations
 
+import _bootstrap  # noqa: F401  (makes `app` importable when run as scripts/export_attribution.py, e.g. in the image)
+
 import json
 import sys
 from datetime import date, datetime, time, timezone

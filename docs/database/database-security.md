@@ -13,7 +13,9 @@ Each identity has its own password in `.env` (`POSTGRES_ADMIN_PASSWORD`, `DB_MIG
 `DB_READONLY_PASSWORD`). `.env` is git-ignored. `.env.example` has empty values and no real or default secret. The
 roles authenticate with SCRAM-SHA-256 (`POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256`).
 
-These privileges are tested: `tests/database/test_db_schema.py::test_runtime_role_privileges` runs 13 statements as
+In pilot and production the API itself refuses to start when its role is a superuser, may create roles or databases, may
+CREATE in an application schema, owns application tables or may UPDATE the audit log (`app/platform/ops.py`
+`db_role_problems`, Stage 13). These privileges are tested: `tests/database/test_db_schema.py::test_runtime_role_privileges` runs 13 statements as
 `agents_app` and expects each to be allowed or refused. `verify_database.py` checks the live database and fails
 if `DATABASE_URL` connects as the schema owner or a superuser.
 

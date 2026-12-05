@@ -100,11 +100,16 @@ def inbound(body: InboundIn, user: User = Depends(current_user), db: Session = D
 
 @router.post("/mail/inbound/eml", status_code=201)
 async def inbound_eml(mailbox: str = Form(...), file: UploadFile = File(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Mail simulator, .eml upload. Disabled outside development/demo like /mail/inbound: in pilot and production, inbound
+    mail comes only from the connected mailbox (security hardening, 05-Dec-2026)."""
+    if not get_settings().is_dev:
+        raise Forbidden("mail simulator is disabled outside development/demo")
     _mail_allowed(user, mailbox)
     raw = await file.read()
     if len(raw) > 20 * 1024 * 1024:
         raise Invalid("file too large")
     msg, created = mail.ingest(db, mail.parse_eml(raw, mailbox))
+    audit.record(db, user.id, "mail.simulated", "mail_message", msg.id, {"mailbox": mailbox, "source": "eml", "duplicate": not created})
     db.commit()
     return {"message_id": msg.id, "thread_id": msg.thread_id, "duplicate": not created}
 

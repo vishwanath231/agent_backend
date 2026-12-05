@@ -1,72 +1,93 @@
 # Production-readiness assessment and deployment plan (PROPOSED, nothing deployed)
 
-Date: 05-Dec-2026. Context: the owner waived manual UAT and replaced it with automated acceptance
-(`automated-acceptance-report.md`). **Passing automated tests does not make the application production-ready.** This
-document classifies every production requirement, separates technical work from business decisions, and proposes a plan.
-Nothing here has been executed: no deployment, no pilot, no external integration.
+Revised 05-Dec-2026 after **Stage 13, technical production hardening**. The report is
+`production-hardening-report.md`; the first version of this plan, dated 05-Dec-2026, preceded Stage 13.
 
-Classification: **Ready** = in place and verified; **Not Ready** = work needed, can be done technically; **Blocked** = waits on a
-business decision or an external dependency; **N/A** = not applicable.
+**Verdict: NOT production-ready.**
+- Automated tests passing, the hardening and the isolated rehearsal do not make it production-ready.
+- Production is blocked by owner decisions (hosting, identity, RPO/RTO, mailbox consent, approvers, budgets) and by
+  external dependencies (live ERP, peer agents, master data, supplier-quotation rules).
+- Manual UAT was waived by owner decision. It has **not** passed. The remaining human-judgment cases are moved to the
+  supervised pilot.
+
+Nothing has been deployed. No pilot has been activated, no mailbox connected, no paid model call made, no real send and
+no ERP connection.
+
+Classification:
+- **Ready**: in place and verified (test or rehearsal evidence).
+- **Not Ready**: technical work remains.
+- **Blocked**: waits on an owner decision or an external dependency.
+- **N/A**: not applicable.
 
 ## 1. Readiness matrix
 
-| # | Requirement | Status | What exists (evidence) | What is missing | Resolved by |
+| # | Requirement | Status | Evidence (05-Dec-2026) | Remaining | Resolved by |
 |---|---|---|---|---|---|
-| R-1 | Production hosting and deployment architecture | **Not Ready** | `../gcp-infra` (Terraform + Make): one Cloud Run service with three containers (nginx, API with workers and scheduler, LiteLLM), Cloud SQL PostgreSQL, Cloud Storage for `DATA_DIR`, Secret Manager, Artifact Registry, budget alert. Frontend production build verified 05-Dec (`npm run build`, `verify:dist`). | The design is sized for a **trial**: shared-core database (`db-f1-micro`, not covered by the Cloud SQL SLA), single zone, no point-in-time recovery, no VPC, no custom domain, `min = max = 1` instance. Not applied or verified by this stage. | Technical (sizing, domain/TLS, network); business: confirm hosting (OQ-27), region and budget |
-| R-2 | Environment configuration and secret management | **Not Ready** | Settings refuse unsafe combinations (demo seed in production, LangSmith tracing); secrets only from environment / Secret Manager; app holds only agent virtual keys; development and pilot profiles documented (`environment-safety-plan.md` §6). | No **production** profile (values for `APP_ENV=production`, `SEED_DEMO_DATA=false`, mail allowlist, send window, budgets). Secret rotation procedure not written. | Technical (profile, rotation runbook) + business (allowlist, send window OQ-17) |
-| R-3 | Database backup and restoration | **Not Ready** | Logical `pg_dump` / `pg_restore` procedure executed once on the compose database (03-Dec), verified 16/16 (`docs/database/backup-recovery.md`); manual dumps in `db-backups/`. Artifacts verifiable by SHA-256. | No scheduled backup of `DATA_DIR` files; no point-in-time recovery; no restore drill on the target platform; no retention policy. | Technical; business: retention (OQ-28) |
-| R-4 | Disaster recovery | **Not Ready** | Single region design; idempotent seeds; migrations reproducible from Alembic. | No RPO/RTO targets, no second zone/region, no documented failover or recovery runbook, no drill. | Business: RPO/RTO; then technical |
-| R-5 | Application monitoring | **Not Ready** | `/healthz`, `/readyz` (DB at head), `/metrics`, Agent monitor (queue depth, failed tasks, dead letters, workflows), Operations & cost (model calls, tokens, cost, gateway status), daily activity summaries, SLA watcher. | No external uptime checks, no log-based alerts, no dashboard outside the app, no alert on gateway budget exhaustion or on the scheduler stopping. | Technical |
-| R-6 | Error reporting and operational alerts | **Not Ready** | In-app notifications (task failures `agent.exception`, SLA breaches, dead-letter events), structured JSON logs with trace ids, append-only audit with chain verification. | No paging / on-call routing, no error-tracking service, no alert when the audit chain verification fails. | Technical + business (who is on call) |
-| R-7 | Authentication and authorization | **Not Ready** | 12 roles, permission matrix enforced server-side, session cookie + CSRF, login lockout and rate limits, row-level access for sales, cost/margin masking (OQ-29), hash-bound approvals, no self-approval; all tested. | No single sign-on (DP-04), no user-administration screen (users are seeded), demo users share one password; a production user-provisioning and leaver procedure is missing. | Business: identity provider (DP-04), named approvers; technical: provisioning |
-| R-8 | Live mailbox security | **Not Ready** | Outlook / Microsoft Graph integration (delegated OAuth, tokens encrypted at rest, never sent to the browser or agents), recipient allowlist, `ALLOW_EXTERNAL_SEND` switch, simulator isolation tested (P-04 §11 test 7). Currently off (safe configuration). | Security review checklist not executed for a live mailbox; mailbox-owner consent; pilot mailbox; send window decision. | Business (consent, allowlist, OQ-17) + technical (security review) |
-| R-9 | Gateway budgets and rate limits | **Ready** (technical) | LiteLLM gateway: per-agent virtual keys, budgets (USD 10/day per agent key, USD 25/day team in the pilot profile), rpm limits, guardrails ADR-024, attribution per call (MA-1); verified live in C2, C2-R1 and C13 with exact reconciliation. | Production budget amounts are a business decision. | Business: amounts |
-| R-10 | Worker and scheduler reliability | **Not Ready** | In-process workers with `SKIP LOCKED` claiming, leases and lease recovery (JOB-12), idempotent tasks and execution keys, job lock, concurrency tests (`test_postgres.py`). | Workers and scheduler run inside the API process: high availability needs either one instance (current design) or a separate worker/scheduler deployment; no alert if the scheduler stops. | Technical |
-| R-11 | Emergency stop and rollback | **Ready** (application) / **Not Ready** (deployment) | Emergency stop and per-capability pause, tested (UAT-UI-16/17); `LLM_RUNTIME=sdk` model-runtime rollback; every migration has a downgrade; approvals bound to content hashes. | Deployment rollback (previous image revision + database migration rollback) not rehearsed on the target. | Technical |
-| R-12 | Live ERP integration | **Blocked** | ERP is fixture-only (`SIM-ERP-…` references); the ERP tool refuses writes. | Decisions DP-02 / OQ-03 / OQ-08 and an ERP adapter. | Business / external |
-| R-13 | Supplier quotation commercial policy | **Blocked** (computing) / **Ready** (safety) | SQ0/2 (05-Dec): quotations with discounts, shared or unclassified charges, other units or quantity bases are held for review and never ranked; a reason is cleared only with the supplier's corrected evidence. | Business rules Q-1 … Q-15 (incl. Q-14 authorised exclusion) and supplier quotation v3. | Business (Finance Head, Purchase Manager, master-data owner) |
-| R-14 | Supervised pilot | **Not Ready** | Pilot profile and conditions documented (S-2): separate database, pilot mailbox, restricted keys, sending off at first. | Written approval, pilot entry checklist (security review, named approvers, mailbox consent, spend cap, daily review), exit criteria. | Business |
-| R-15 | Peer agents AG-03, AG-05, AG-08 | **Blocked** | Simulated stand-ins with `data_mode=simulated`. | Real inventory, production and finance agents or systems. | Programme scope |
-| R-16 | Business acceptance | **Not Ready** | Automated acceptance: see `automated-acceptance-report.md`. Manual UAT **waived by owner decision** (not passed). | Owner review of the 20 cases that still need human judgment and the open observations. | Business |
+| R-1a | Reproducible deployment configuration | **Ready** | Images pinned by base digest. Python deps pinned to the tested set (`constraints.txt`, Python 3.14 = tested). One-shot migrate job, readiness-gated start order. Full stack rehearsed in isolation (`deploy/stack/`): 21/21 rehearsal, 26/26 production-profile and 5/5 flow checks | none for the configuration itself | n/a |
+| R-1b | Production hosting (platform, sizing, network, domain, TLS) | **Blocked** | Options documented: gcp-infra (trial-sized) or one company server with Docker (deployment-runbook.md §9) | Hosting choice, region and budget (OQ-27), then sizing, TLS terminator, domain, DB tier with PITR | Owner + IT |
+| R-2a | Environment profiles and fail-safe validation | **Ready** | 5 profiles; `validate_profile` + `python -m app.core.config check`. Live profiles refuse demo data and passwords, mock model output, insecure cookies, weak secrets, unauthorised sends, unaccepted simulated integrations and a schema-owner DB role. 22 configuration tests; refusals shown in the production-profile check | none | n/a |
+| R-2b | Secret store and rotation on the target | **Not Ready** | Templates hold no secrets; secret scan clean; rotation steps documented (environment-profiles.md §5) | Wire the chosen platform's secret store; first rotation drill | IT (after R-1b) |
+| R-3 | Database backup and restoration | **Ready** (procedure) / **Not Ready** (schedule) | `scripts/db_backup.py`: snapshot-consistent dump + manifest, restore only into a new DB, faithful-restore verify. Drill 10/10 with files; dev-DB copy 9/9 including the approval digests; `verify_database.py` 16/16 on the restore | Scheduled backups, retention, PITR, off-site copy on the target | IT; owner: retention/RPO (OQ-28) |
+| R-4 | Disaster recovery | **Blocked** | Restore procedure proven | RPO/RTO targets, second zone/region decision, failover runbook and drill | Owner (OQ-28), then IT |
+| R-5 | Application monitoring | **Ready** (signals) / **Not Ready** (routing) | `/readyz` (DB, schema, workers, scheduler → 503), `/metrics` (+13 gauges, token), `python -m app.platform.ops check` (21 alert codes incl. `GATEWAY_DOWN`, `AUDIT_CHAIN_BROKEN`), JOB-15 daily audit verification, gateway reconciliation found the 2 orphaned calls of the kill drill | Schedule the check on the host, deliver its exit code 2 to a person | IT; owner: who is on call |
+| R-6 | Error reporting and operational alerts | **Not Ready** | In-app notifications (task failures, SLA, dead letters, audit break) and alert conditions with troubleshooting (monitoring-and-alerts.md) | Paging/on-call channel | Owner + IT |
+| R-7a | Authentication and authorisation (local accounts) | **Ready** | Argon2id; server-side sessions ≤ 12 h; CSRF in constant time; secure cookies enforced in live profiles; lockout audited; no account enumeration by timing; password rules; self-service change (revokes other sessions); provisioning/leaver CLI with separation of duties; every `/api` route needs a session (inventory of all 118 routes, 46 of them mutating); CSRF on every mutation; RBAC verified in the rehearsal | none technical | n/a |
+| R-7b | Enterprise identity (SSO) and named approvers | **Blocked** | Not assumed; local accounts work | IdP decision (DP-04); named users and approvers | Owner, IT, Sales Head, Purchase Manager, Finance |
+| R-8 | Live mailbox security | **Blocked** | Outlook integration off; `.eml` upload now gated like the simulator; external send needs an authorisation reference and an allowlist (pilot) | Security review checklist for the live mailbox, mailbox-owner consent, pilot mailbox, send window (OQ-17) | Owner, IT, mailbox owner |
+| R-9 | Gateway budgets and rate limits | **Ready** (technical) | Per-key budgets, rpm and parallel limits (keys.yaml); pilot values proposed (`pilot.gateway.env.example`) | Amounts | Finance |
+| R-10 | Worker and scheduler reliability | **Ready** | Graceful shutdown (connection drain 15 s, task grace 20 s). Hard kill mid-model-call: leases expired, JOB-12 re-queued both tasks, completed on attempt 2, no duplicates. DB outage → 503, then self-recovery in 2 s. Separate worker/scheduler process rehearsed. `SCHEDULER_DOWN` / `QUEUE_STALLED` alerts | none for one instance; multi-instance needs the split mode (available) | n/a |
+| R-11 | Emergency stop and rollback | **Ready** | Emergency-stop drills in both rehearsal profiles. Application rollback to the previous release (9 s) and roll-forward (11 s) with data intact. Migration round trip on a restored copy. `LLM_RUNTIME=sdk` rollback kept | Repeat on the target platform | IT (after R-1b) |
+| R-12 | Live ERP integration | **Blocked** | ERP fixture only; live profiles must accept it explicitly | DP-02 / OQ-03 / OQ-08, ERP adapter | Owner / external |
+| R-13 | Supplier-quotation commercial policy | **Blocked** (computing) / **Ready** (safety) | SQ0/2 evidence-based review unchanged; unresolved commercial terms never ranked | Q-1…Q-15, v3 | Finance Head, Purchase Manager, master-data owner |
+| R-14 | Supervised pilot | **Blocked** (prepared) | Pilot profile, restricted keys, entry checklist with 11 criteria, daily routine, exit criteria, validation checklist of 25 deferred cases (pilot-entry-checklist.md) | Owner approval and entry criteria E-1, E-2, E-5…E-8 | Owner |
+| R-15 | Peer agents AG-03, AG-05, AG-08 | **Blocked** | Simulated, labelled, explicitly accepted per environment | Real agents or systems | Programme scope |
+| R-16 | Business acceptance | **Not Ready** | Automated acceptance 96 full + 15 partial; manual UAT waived (not passed) | 20 human-judgment cases (3 without automation) + 5 partial UI cases, in the pilot | Owner, business users |
+| R-17 | Dependency vulnerability management | **Not Ready** | pip-audit: backend 77 and gateway 144 packages, 0 known vulnerabilities. npm production deps: 1 high (zod 3, client-side form validation only, not reachable by an attacker). npm dev deps: vitest/tinypool critical, never shipped. Base images pinned | Upgrade zod 4 (+ resolvers) and vitest 5 with a regression; set a recurring audit | Engineering |
+| R-18 | Production master data (items, customers, suppliers, price list) | **Blocked** | Development and demo data come from the Chapter 13 fixture seed, which production refuses. No import path exists | Source of truth decision: ERP (R-12) or an approved, validated import | Owner, master-data owner |
+| R-19 | Transport security (HTTPS, DB TLS) | **Not Ready** | The app enforces Secure cookies and sends HSTS; nginx sends HSTS; the configuration check warns on a network DB host without `sslmode` | TLS terminator and certificate; `sslmode=verify-full` or a private network on the target | IT (after R-1b) |
+| R-20 | Security headers, request limits, API surface | **Ready** | CSP, XFO, nosniff, Referrer-Policy, Permissions-Policy, COOP, Cache-Control no-store; 413/411 body limits; OpenAPI/docs off in live profiles and never proxied; `/metrics`, `/readyz` not proxied | none | n/a |
+| R-21 | Audit integrity | **Ready** | Append-only triggers; hash chain; JOB-15 daily verification with notification; the tamper test detects a break; restore preserves the chain | none | n/a |
 
-## 2. Technical work that can be done without a business decision
+**Summary.**
+- **Ready:** R-1a, R-2a, R-3 (procedure), R-5 (signals), R-7a, R-9, R-10, R-11, R-13 (safety), R-20, R-21.
+- **Not Ready:** R-2b, R-3 (schedule), R-5 (routing), R-6, R-16, R-17, R-19.
+- **Blocked:** R-1b, R-4, R-7b, R-8, R-12, R-13 (computing), R-14, R-15, R-18.
+- **N/A:** none.
 
-1. Production configuration profile (`APP_ENV=production`, demo seed off, allowlist empty until approved, send window value),
-   validated at start-up like the existing safety checks.
-2. Infrastructure sizing for production: dedicated database tier, point-in-time recovery, deletion protection, backups of
-   `DATA_DIR` (bucket versioning / retention), custom domain with TLS, decide network exposure (identity-aware proxy or
-   equivalent in front of the console).
-3. Backup schedule and a restore drill on the target platform (restore into a new database, run
-   `scripts/verify_database.py`, switch only after verification).
-4. Monitoring and alerts: uptime check on `/readyz`, log-based alerts on task failures, dead letters, scheduler heartbeat,
-   gateway budget thresholds and audit-chain verification failures; route alerts to a named channel.
-5. Deployment pipeline with image provenance and a rehearsed rollback (previous revision + `alembic downgrade` steps).
-6. User provisioning / leaver script (no UI exists) and removal of demo users in production.
-7. Security review checklist (`.claude/skills/security-review-checklist`) for the live mailbox and the external send path.
+## 2. Technical work still possible without a business decision
+
+1. Dependency upgrades with a full regression: zod 4 with @hookform/resolvers in the console, and vitest 5. Then set up a
+   recurring `pip-audit` / `npm audit` (R-17).
+2. Optional: an idle-session timeout tied to user activity, if IT policy requires one. The current 12 h absolute limit
+   meets OWASP ASVS L2 3.3.2.
+3. Optional: run the operations check from CI or the host scheduler once the host exists.
+
+Everything else in Not Ready depends on the hosting decision (R-1b) or on an owner decision.
 
 ## 3. Decisions that need a business owner
 
-| Decision | Owner |
-|---|---|
-| Hosting confirmation, region, monthly budget (OQ-27) | Management, IT |
-| RPO / RTO and data retention (OQ-28) | Management, IT |
-| Identity provider / single sign-on (DP-04); named approvers per role | IT, Sales Head, Purchase Manager, Finance |
-| Live mailbox: owner consent, pilot mailbox, recipient allowlist, send window (OQ-04 done: Outlook; OQ-17 open) | IT, Operations |
-| Gateway budget amounts per agent | Finance |
-| Supplier quotation rules Q-1 … Q-15 (incl. Q-14 exclusion) and v3 | Finance Head, Purchase Manager, master-data owner |
-| ERP integration (DP-02 / OQ-03 / OQ-08) | IT, Finance |
-| Supervised pilot approval, scope, duration, exit criteria | Project owner |
-| Acceptance of the 20 UAT cases that still need human judgment and of the open observations | Project owner, business owners |
-
-## 4. Proposed deployment and operational plan (not started)
-
-| Phase | Content | Exit criterion |
+| Decision | Owner | Unblocks |
 |---|---|---|
-| A. Technical hardening | §2 items 1–7 on a non-production project; restore drill; alert test | Readiness rows R-1…R-6, R-10, R-11 at Ready |
-| B. Business decisions | §3 | Written decisions recorded in `open-questions.md` |
-| C. Supervised pilot | Separate pilot database, pilot mailbox, restricted keys, sending off first, then allowlisted recipients only; daily review of approvals, sends, costs and audit; emergency stop drill | Pilot exit criteria met, no P0/P1 open |
-| D. Production go / no-go | Review of A–C evidence by the project owner | Signed go decision |
+| Hosting platform, region, monthly budget (OQ-27) | Management, IT | R-1b, R-2b, R-3 schedule, R-11 on target, R-19 |
+| RPO / RTO, retention (OQ-28) | Management, IT | R-3, R-4 |
+| Identity provider / SSO (DP-04) or local accounts; named users and approvers | IT, Sales Head, Purchase Manager, Finance | R-7b, R-14 |
+| On-call / alert recipient | Management, IT | R-5, R-6 |
+| Pilot approval, scope, duration, participants, exit criteria | Project owner | R-14 |
+| Pilot mailbox and owner consent; send window (OQ-17); external-send authorisation and recipients (phase 2) | IT, Operations, mailbox owner | R-8 |
+| Gateway and app budget amounts (pilot and production) | Finance | R-9 values |
+| Master-data source for production | Master-data owner | R-18 |
+| Supplier-quotation rules Q-1…Q-15 (incl. Q-14 exclusion), v3 | Finance Head, Purchase Manager, master-data owner | R-13 |
+| ERP integration (DP-02 / OQ-03 / OQ-08) | IT, Finance | R-12 |
+| Acceptance of the deferred cases (in the pilot) | Owner, business users | R-16 |
 
-Operational routine (once live): daily review of the approval queue, failed tasks, dead letters and model cost; weekly
-audit-chain verification and restore test sample; monthly access review; incident procedure = emergency stop → diagnose →
-release with a reason (all audited).
+## 4. Plan
+
+| Phase | Content | Exit criterion | Status |
+|---|---|---|---|
+| A. Technical hardening | Profiles and validation, authentication/authorisation, secrets, deployment configuration, backup/restore, monitoring, reliability, rehearsal | Ready rows above with evidence | **Done 05-Dec-2026** except R-17 upgrades and target-platform items |
+| B. Business decisions | §3 | Written decisions in `open-questions.md` | Open |
+| C. Supervised pilot | pilot-entry-checklist.md: separate DB, pilot mailbox, restricted keys, sending off, then allowlisted recipients only with authorisation; daily review; deferred validation cases | Pilot exit criteria, no open P0/P1 | Prepared, **not activated** |
+| D. Production go / no-go | Owner reviews A–C evidence | Signed go decision | Not started |
+
+Operational routine once live: monitoring-and-alerts.md §4 (daily), plus a weekly restore sample and a monthly access
+review.

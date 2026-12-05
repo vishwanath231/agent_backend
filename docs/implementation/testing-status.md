@@ -2,6 +2,24 @@
 
 Only results that were actually executed are recorded here.
 
+## Stage 13 production hardening: 05-Dec-2026
+Report: `production-hardening-report.md`; matrix: `production-readiness-plan.md`. Branch `feat/production-hardening`.
+```
+backend full: langchain 451 passed / 75 skipped / 0 failed (39 min 46 s); sdk 451 / 75 / 0 (23 min 33 s)
+  new: test_production_hardening.py 39 (profiles, route inventory 118 routes / CSRF on 46 mutating, login, password,
+  provisioning CLI, headers, body limit, readiness, metrics, ops alerts, JOB-15 tamper detection, role check, shutdown)
+gateway harness (0 tokens): sdk 48 passed / 2 skipped; langchain 48 / 2 (clean re-run; first run interrupted by Windows
+  sleep 10:51-18:21: 47 passed + 1 fixture ReadTimeout, not counted)
+ruff clean; alembic check clean; skills check 18/0
+frontend: lint + typecheck clean; vitest 109/109; build OK (no warnings); verify:dist OK;
+  playwright mock 112 passed / 15 skipped / 0 failed / 0 flaky; playwright live NOT re-run this stage
+isolated Docker rehearsal: smoke 21/21, flow 5/5, graceful restart, SIGKILL mid-model-call (2 tasks recovered on attempt
+  2), DB outage (503 -> self-recovery), split worker process, rollback 9 s / roll-forward 11 s; production profile 26/26
+backup/restore: rehearsal DB FAITHFUL 10/10 (incl. files), dev-DB read-only copy 9/9, verify_database 16/16
+dependency audit: pip-audit 0 known (backend 77, gateway 144); npm prod 1 high (zod 3, client-only), dev 2 critical (vitest)
+0 tokens; no mailbox; no external send; development database only read (snapshot dump); :8000 API untouched
+```
+
 ## Automated acceptance (UAT waived by owner decision), SQ0/2, frontend stability: 05-Dec-2026
 Report: `automated-acceptance-report.md`; readiness: `production-readiness-plan.md`. Branch `feat/acceptance-readiness`.
 ```

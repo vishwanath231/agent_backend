@@ -284,6 +284,7 @@ class WorkerPool:
         self.count, self.poll_s = count, poll_s
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
+        self.current: dict[str, str | None] = {}  # worker id -> task in progress (graceful shutdown, readiness)
 
     def start(self) -> None:
         host = socket.gethostname()
@@ -292,18 +293,33 @@ class WorkerPool:
             th.start()
             self._threads.append(th)
 
-    def stop(self) -> None:
+    def alive(self) -> int:
+        return sum(1 for th in self._threads if th.is_alive())
+
+    def stop(self, grace_s: float = 5) -> list[str]:
+        """Graceful shutdown: claim nothing new, wait up to grace_s for the tasks in progress. Returns the ids of tasks
+        still running; they keep their lease and JOB-12 re-queues them when it expires (execution keys make the
+        retry of an external write safe)."""
         self._stop.set()
+        deadline = time.monotonic() + max(0.0, grace_s)
         for th in self._threads:
-            th.join(timeout=5)
+            th.join(timeout=max(0.0, deadline - time.monotonic()))
+        left = [t for t in self.current.values() if t]
+        if left:
+            log.warning("shutdown: %d task(s) still running after %.0f s, left to lease recovery: %s", len(left), grace_s, ", ".join(left))
+        return left
 
     def _loop(self, wid: str) -> None:
         while not self._stop.is_set():
             try:
                 busy = events.dispatch_pending(SessionLocal) > 0
-                tid = _claim(wid)
+                tid = None if self._stop.is_set() else _claim(wid)
                 if tid:
-                    run_task(tid, wid)
+                    self.current[wid] = tid
+                    try:
+                        run_task(tid, wid)
+                    finally:
+                        self.current[wid] = None
                     busy = True
                 if not busy:
                     time.sleep(self.poll_s)

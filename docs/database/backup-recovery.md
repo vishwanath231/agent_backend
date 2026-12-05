@@ -1,5 +1,9 @@
 # Backup and recovery
 
+> **Superseded for operations (05-Dec-2026):** use `scripts/db_backup.py` and `docs/operations/backup-and-restore.md`
+> (snapshot-consistent dump with a manifest, restore only into a new database, faithful-restore verification, drilled).
+> The manual commands below remain valid background.
+
 Status: the logical dump/restore below was executed on 03-Dec-2026 against the compose database. `verify_database.py`
 on the restored copy passed 16/16, including privileges, triggers and the audit chain; the scratch copy was then
 dropped. It has not been exercised on a production server, and the application schedules no backup job.
