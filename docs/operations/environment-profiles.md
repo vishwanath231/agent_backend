@@ -47,7 +47,7 @@ refused profile. At start-up the API logs the effective profile (`configuration 
 | `LLM_MODE` | not `gateway` (mock mode returns fixture extractions, not model output) |
 | `CORS_ORIGINS` | any origin that is not https (normally empty: the console is same-origin) |
 | `DATABASE_URL` | a database whose name ends in `_test` |
-| `ALLOW_SIMULATED_INTEGRATIONS` | not true: the ERP adapter is a fixture and AG-03/05/08 are simulated. It must be accepted explicitly |
+| `ALLOW_SIMULATED_INTEGRATIONS` | not true: the fixture ERP reference and AG-03/05/08 are simulated. It must be acknowledged explicitly. ERP integration itself is not required (owner decision 05-Dec-2026); the acknowledgement records that simulated interfaces and data are present, not that an ERP is missing |
 | `ALLOW_EXTERNAL_SEND=true` | without `EXTERNAL_SEND_AUTHORIZATION` (reference of the owner's written authorisation); in **pilot** also without `MAIL_ALLOWED_RECIPIENTS` |
 | `MAIL_MODE=smtp` + sending | without `SMTP_HOST` |
 | `OUTLOOK_ENABLED=true` | without client id, client secret and mailbox, or with a non-https redirect URI |

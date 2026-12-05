@@ -13,7 +13,7 @@ earlier reports, which remain the detailed evidence. Those reports are listed in
 | **Pilot rehearsal (technical)** | **Complete**: isolated full-stack rehearsal with restart, kill, outage, backup/restore, rollback and production-profile checks |
 | **Supervised live pilot** | **Pending**: prepared, not activated. It needs the owner's written authorisation and the external inputs in §13 |
 | **Business acceptance** | **Pending**: manual UAT was waived by owner decision. It has **not** passed. 25 cases stay open for the pilot |
-| **Production readiness** | **Not achieved**: blocked by owner decisions (hosting, identity, recovery targets, approvers, budgets, mailbox) and external dependencies (ERP, master data, peer agents, quotation rules Q-1…Q-15) |
+| **Production readiness** | **Not achieved**: blocked by owner decisions (hosting, identity, recovery targets, approvers, budgets, mailbox) and external dependencies (an independent business-data source, peer agents, quotation rules Q-1…Q-15). ERP integration is not required (owner decision 05-Dec-2026) |
 
 **Final verdict:** technically ready for a supervised pilot once its prerequisites are supplied. Not ready for production.
 
@@ -55,10 +55,31 @@ Browser ─HTTPS─▶ agent-frontend (nginx, React build) ──/api──▶ a
 | Agent | Implemented (tested) |
 |---|---|
 | **AG-02 Sales & CRM** | Mail intake and classification; enquiry extraction with evidence; customer matching; feasibility through simulated AG-03/05; quotation drafting and pricing in code (margin floor, cost masking); approval-gated send; follow-ups; opportunities, pipeline, reports; SLA; daily summaries |
-| **AG-04 Procurement & Supplier** | Shortage → requirement → requisition → RFQ (approval-gated); supplier-quotation extraction (e-mail, PDF, Excel) under the SQ-0 guard; comparison and recommendation only for clean quotes; supplier selection and PO approvals; PO issue (fixture ERP); confirmations, ETA and delay workflow WF-04; supplier follow-ups and performance |
+| **AG-04 Procurement & Supplier** | Shortage → requirement → requisition → RFQ (approval-gated); supplier-quotation extraction (e-mail, PDF, Excel) under the SQ-0 guard; comparison and recommendation only for clean quotes; supplier selection and PO approvals; PO issue (an internal record; the `SIM-ERP-…` reference is a simulated placeholder, no ERP needed); confirmations, ETA and delay workflow WF-04; supplier follow-ups and performance |
 | **Cross-agent** | Chapter 13 scenario XWF-01 end to end; peer agents simulated and labelled |
 
-Out of scope by decision: AG-00, supplier quotation v3, multi-item RFQs, other departmental agents, live ERP,
+### Standalone operation and business data (scope correction, owner decision 05-Dec-2026)
+
+ERP integration is **not required**. AG-02 and AG-04 run as standalone applications with no live ERP connection. The
+simulated interfaces stay for development and testing:
+- the fixture ERP reference written on issued POs (`SIM-ERP-…`);
+- the simulated peer agents AG-03 (inventory), AG-05 (production) and AG-08 (finance), with their fixture data.
+
+Existing capabilities for business data. No new functionality was added for this correction.
+
+| Data | What the application has today | Production status |
+|---|---|---|
+| Customers, contacts | read-only list and detail (`GET /api/v1/sales/customers`, `/customers/{id}`); customer matching on enquiries; finance credit override (`POST /customers/{id}/credit-override`) | **no create/edit/import**; rows exist only from the fixture seed (`data_mode=simulated`), which pilot/production refuse |
+| Materials / items | read-only (`GET /api/v1/items`, `/procurement/items`) | **no create/edit/import**; fixture only |
+| Suppliers, supplier items | read-only list and detail (`GET /api/v1/procurement/suppliers`, `/suppliers/{id}`); choosing suppliers for an RFQ; supplier performance computed from POs (JOB-11) | **no create/edit/import** of the supplier master; fixture only |
+| Inventory (stock balances), BOMs, routings | read only by the simulated AG-03/AG-05 stubs for feasibility and shortages | **no maintenance and no live source**; simulated |
+| Pricing (price list), FX rates, purchase history | price list read by the simulated stubs; FX rates and purchase history read by AG-04's comparison and reports; issued POs add history | **no maintenance or import** of price list or FX rates; fixture only |
+
+None of this simulated inventory, pricing or master data is verified production business data. Running the agents on real
+business data needs an **independent business-data source and maintenance procedure**. That is an operational
+dependency of the business, not an ERP integration requirement (R-18 in `production-readiness-plan.md`).
+
+Out of scope by decision: AG-00, supplier quotation v3, multi-item RFQs, other departmental agents, live ERP (not applicable),
 Q-1…Q-15 commercial rules.
 
 ## 5. LangChain and LiteLLM implementation
@@ -156,7 +177,8 @@ Workbook: `uat/AG02-AG04_Automated_Acceptance_Report.xlsx`.
   - **Gates:** 11 entry criteria, stop rules, exit criteria, and the remaining external inputs (§2a).
 - **Technical rehearsal (complete):** the Stage 13 isolated stack plus this stage's real-backend browser tests on the
   production build.
-- **Live pilot:** **pending**, not activated. No Outlook connection, no tokens spent, no external mail, no ERP.
+- **Live pilot:** **pending**, not activated. No Outlook connection, no tokens spent, no external mail. ERP integration
+  is not required for the pilot (standalone operation).
 
 ## 11. Final production-readiness matrix
 
@@ -176,7 +198,8 @@ Workbook: `uat/AG02-AG04_Automated_Acceptance_Report.xlsx`.
 | Supervised live pilot | prepared | **BLOCKED** (written authorisation + inputs §13) |
 | Business acceptance | n/a | **NOT READY** (manual UAT waived, not passed; 25 cases open) |
 | Production infrastructure | n/a | **BLOCKED** (hosting, TLS, DB tier, secret store) |
-| ERP and master-data integration | fixture only, labelled | **BLOCKED** (DP-02/OQ-03/OQ-08; master-data source R-18) |
+| ERP integration | not required: standalone operation; simulated interfaces kept for development and testing | **NOT APPLICABLE** (owner decision 05-Dec-2026) |
+| Business master data (customer, material, supplier, inventory, pricing) | read-only views + simulated fixture data; no standalone maintenance or import (§4) | **BLOCKED**: independent business-data source and maintenance procedure (operational dependency R-18) |
 
 The detailed row-level matrix (R-1a…R-21) is in `production-readiness-plan.md` §1.
 
@@ -194,7 +217,8 @@ The detailed row-level matrix (R-1a…R-21) is in `production-readiness-plan.md`
    behind TLS.
 7. **Model behaviour on real data is unvalidated.** Rehearsals used the mock upstream; real extraction quality and latency
    are validated only by the small authorised live runs (C2, C2-R1, C13) and must be watched in the pilot.
-8. **Simulated integrations.** The ERP and the peer agents AG-03/05/08 are simulated. A live profile must accept them
+8. **Simulated interfaces and data.** The fixture ERP reference and the peer agents AG-03/05/08 are simulated. Their
+   inventory, pricing and master data are not production business data. A live profile must accept them
    explicitly.
 9. **Lockout response.** After 5 failures, the 423 response confirms that an account exists. Accepted for usability; the
    owner may change it.
@@ -210,9 +234,9 @@ The detailed row-level matrix (R-1a…R-21) is in `production-readiness-plan.md`
 | Pilot authorisation, scope, duration, exit criteria | Project owner |
 | Pilot mailbox, registration and owner consent; send window (OQ-17); phase-2 send authorisation and recipients | IT, Operations, mailbox owner |
 | Model key budgets and app cap amounts | Finance |
-| Production master-data source (R-18) | Master-data owner |
+| Independent business-data source and maintenance procedure for customer, material, supplier, inventory and pricing data (R-18; operational dependency, not ERP) | Master-data owner, Sales Head, Purchase Manager, Finance |
 | Supplier-quotation rules Q-1…Q-15 (incl. Q-14), v3 | Finance Head, Purchase Manager |
-| ERP integration (DP-02/OQ-03/OQ-08); real AG-03/05/08 | IT, Finance, programme |
+| Real AG-03/05/08 (or keep the simulated peers for a limited scope) | Programme |
 | Acceptance of the 25 deferred cases (in the pilot) | Owner, business users |
 
 ## 14. Repository branches and final commit IDs
@@ -267,8 +291,9 @@ Tests:
 2. Decide identity (SSO or local accounts) and name the users, approvers and alert recipients.
 3. Approve the supervised pilot. Supply the pilot mailbox and consent, and the budget amounts; then run the pilot, record
    the 25 deferred cases, and meet the exit criteria.
-4. Decide the production master-data source and the ERP integration (or explicitly accept the fixture ERP for a limited
-   scope).
+4. Provide the independent business-data source and its maintenance procedure for customer, material, supplier,
+   inventory and pricing data. The application has read-only views and no import, and ERP integration is not
+   required. Simulated data must not be used as production business data.
 5. Decide the supplier-quotation rules Q-1…Q-15, or keep the SQ-0 hold-for-review behaviour.
 6. Give a written go/no-go based on the pilot report.
 

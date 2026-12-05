@@ -1,7 +1,8 @@
 # Supervised pilot: entry checklist, controls and validation plan (PREPARED, NOT ACTIVATED)
 
 Status: prepared 05-Dec-2026 (Stage 13). **The pilot is not activated.** Activating it needs the owner's written decision.
-Nothing in this document connects a mailbox, enables sending, spends model budget or touches the ERP.
+Nothing in this document connects a mailbox, enables sending or spends model budget. ERP integration is not required
+(owner decision 05-Dec-2026): the application runs standalone and no ERP connection is an entry requirement.
 
 Manual UAT was **waived by owner decision**; it has **not passed**. The acceptance cases that still need human judgment,
 the three that were not automated and the five that are partially automated are moved here, into the pilot. None of them
@@ -21,7 +22,7 @@ is treated as passed until a named person records the result during the pilot.
 | Emergency stop | Agent console / `POST /api/v1/emergency-stop`, plus pause per agent/capability; drilled in the rehearsal | runbook |
 | Daily monitoring | `python -m app.platform.ops check` + the daily checklist | monitoring-and-alerts.md §4 |
 | Human review of business outputs | every external message needs a hash-bound approval; the reviewers below check extractions, drafts and recommendations daily | §4 |
-| Simulated integrations visible | ERP and AG-03/05/08 stay simulated, shown with the "Simulated" badge, accepted explicitly (`ALLOW_SIMULATED_INTEGRATIONS=true`) | profile |
+| Simulated interfaces visible | the fixture ERP reference on POs and AG-03/05/08 stay simulated, shown with the "Simulated" badge, acknowledged explicitly (`ALLOW_SIMULATED_INTEGRATIONS=true`); their inventory, pricing and master data are **not** production business data | profile |
 
 ## 2. Entry criteria (all must be met before activation)
 
@@ -52,8 +53,8 @@ inputs below. None of them has been invented or assumed here.
 | Restricted model keys and budget amounts (values proposed in `pilot.gateway.env.example` and `pilot.env.example`) | E-7 | **Blocked** (Finance) |
 | Alert recipients / on-call for exit code 2 of the ops check | E-8 | **Blocked** |
 | Recovery and retention requirements (RPO/RTO, backup retention) | backup schedule | **Blocked** (OQ-28) |
-| Master-data source for the pilot database (items, customers, suppliers, prices); the demo seed is refused | pilot data | **Blocked** (R-18) |
-| ERP integration decision (the pilot runs on the fixture adapter, accepted explicitly) | — | **Blocked** (DP-02 / OQ-03 / OQ-08) |
+| Independent business-data source and maintenance procedure for the pilot database (customers, materials, suppliers, inventory, prices). The demo seed is refused, and the application has read-only views and no import (final-project-report.md §4) | pilot data | **Blocked** (R-18, operational dependency) |
+| ERP integration | not required (standalone) | **Not applicable** (owner decision 05-Dec-2026) |
 | Written pilot authorisation (E-1) and, for phase 2, the external-send authorisation, recipients and send window | activation | **Blocked** |
 
 Technical pilot-rehearsal evidence, which replaces nothing a real pilot must show:
