@@ -335,10 +335,10 @@ All commits are local: nothing is pushed or merged.
 
 | Repository | Branch chain | Final commit |
 |---|---|---|
-| agent-backend | `master` `a8e4025` → `feat/acceptance-readiness` (`3de5e3c`, `e0d8c6e`, `31223b8`) → `feat/production-hardening` (`9fcadb5`, `a8240c1`, plus the Stage 14–16 commit that adds this report) | see `git log -1 feat/production-hardening` |
-| agent-frontend | `master` `cf8b6c9` → `feat/acceptance-readiness` (`c38ef7e`, `5c637eb`) → `feat/production-hardening` (`44bf709`) | `44bf709` |
+| agent-backend | `master` `a8e4025` → `feat/acceptance-readiness` (`3de5e3c`, `e0d8c6e`, `31223b8`) → `feat/production-hardening` (`9fcadb5`, `a8240c1`, `31110e1`, `5575ba7`) → `feat/master-data` (`c025178`, plus the commit that records these ids) | `git log -1 feat/master-data` |
+| agent-frontend | `master` `cf8b6c9` → `feat/acceptance-readiness` (`c38ef7e`, `5c637eb`) → `feat/production-hardening` (`44bf709`) → `feat/master-data` (`67267c3`) | `67267c3` |
 | litellm-gateway | `master` | `23407e3` (unchanged) |
-| gcp-infra | `master` | unchanged |
+| gcp-infra | `master` `4c3ecd0` → `feat/production-readiness` (`ce80de4`, not applied) | `ce80de4` |
 
 ## 15. Application startup instructions (development, safe defaults)
 
