@@ -46,7 +46,7 @@ python -m app.platform.skill_eval [--skill SKL-SA-02] [--yes]   # replay eval.js
 LITELLM_TEST_BASE_URL=http://127.0.0.1:4400 .venv/Scripts/python -m pytest tests/gateway -q   # needs ../litellm-gateway/docker-compose.test.yml up; 0 tokens
 docker compose up --build                   # one-shot migrate + api on 127.0.0.1:8000, using the host's PostgreSQL
 python -m app.core.config check [--json]    # validate the APP_ENV profile without starting (exit 1 = start-up refused)
-python -m app.platform.ops check [--json]   # daily monitoring check: alerts, exit 0 ok / 1 warning / 2 critical (read-only)
+python -m app.platform.ops check [--json] [--no-gateway]   # daily monitoring check: exit 0 ok / 1 warning / 2 critical (read-only)
 python -m app.service worker|scheduler|all  # workers/scheduler as their own process (RUN_WORKERS/RUN_SCHEDULER=false on the API)
 python scripts/manage_users.py list|create|set-roles|reset-password|deactivate ...   # user provisioning (audited, no UI)
 python scripts/db_backup.py backup|files|restore|verify ...   # backup, restore into a NEW database, faithful-restore check

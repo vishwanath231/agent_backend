@@ -3,6 +3,10 @@
 Date: 05-Dec-2026. The procedure is ready. Nothing has been provisioned, applied, billed or connected. ERP: **not
 applicable**. Owner inputs are marked **INPUT**.
 
+**06-Dec-2026, owner decision:** production runs for **15 days** with no backups and at minimum cost, then is fully
+decommissioned. §5 replaces the database, backup, budget and sizing values of §1–§2 for that run. Rows 12 and 13 of §2
+(backups, restore drill) do not apply to it.
+
 ## 1. Platform: the existing `gcp-infra` (Cloud Run + Cloud SQL + Secret Manager)
 
 Branch `feat/production-readiness`:
@@ -61,3 +65,101 @@ The deployment runbook §8 applies:
 - the pilot authorisation and the go/no-go.
 
 None of these is invented here.
+
+## 5. 15-day production run: no backups, minimum cost (owner decision 06-Dec-2026)
+
+Infrastructure: `gcp-infra` branch `feat/15-day-minimum-cost`; values in `production.tfvars.example`. Backend: the
+ops-check job uses `python -m app.platform.ops check --no-gateway` (branch `feat/ops-check-job`).
+
+### 5.1 Configuration
+
+| Area | Setting |
+|---|---|
+| Cloud Run service | One service, three containers, **instance-based billing** (CPU always allocated), min = max = 1:<br>frontend nginx 0.25 vCPU / 256 MiB (the only public port);<br>backend 1 vCPU / 1 GiB (API, LangChain, workers, scheduler, Outlook polling when authorised);<br>LiteLLM 1 vCPU / 1.5 GiB (localhost only; about 1.1 GiB resident at idle, measured) |
+| Cloud Run jobs | `dbinit`, `migrate`, `ops-check` (daily 08:30 IST; read-only; runs as the service identity) |
+| Cloud Scheduler | One job: starts `ops-check`. Its service account may run only that job |
+| Cloud SQL | PostgreSQL 18, `db-f1-micro` (shared vCPU, 0.6 GB, 25 connections; no Cloud SQL SLA), zonal, 10 GB SSD. **No automated backups, no PITR, no final backup at deletion.** Deletion protection **on** while operating. Encrypted connector only, no authorised networks |
+| Cloud Storage | App-files bucket (`/data`): no object versions and no soft-delete copies. Terraform-state bucket: versioned, soft delete off |
+| Other | Secret Manager, Artifact Registry, Logging, Monitoring (optional e-mail alert on a failed ops check), IAM, billing budget |
+| Budget | INR 7,000 for the fixed run period (deployment day to day 15 + 1), alerts at 50 / 80 / 100 % of actual spend. Google offers no forecast alert on a fixed period. Alerts never stop spending |
+| Removed | Cloud SQL automated backups, PITR and transaction-log retention, and data-bucket versioning. No backup job, restore-drill job, backup schedule, backup bucket, backup secret, backup permission or backup alert ever existed in `gcp-infra`, so none had to be removed. `scripts/db_backup.py` stays in the repository for other environments and is not scheduled |
+
+Connections at `db-f1-micro`:
+- backend pool 4 + 2;
+- gateway 3;
+- jobs 1 to 2 each.
+
+A deployment briefly runs two revisions: about 20 connections, within the limit of 25.
+
+### 5.2 Billing modes: split services evaluated, combined service kept
+
+| Option | 15-day Cloud Run | Reliable? |
+|---|---|---|
+| Split as proposed: frontend request-based 0.25 vCPU; backend instance-based 1 vCPU / 1 GiB; LiteLLM request-based 1 vCPU / 1.5 GiB, min 0 | ≈ INR 2,980 | **No** |
+| Split, made reliable: frontend request-based 1 vCPU; backend instance-based; LiteLLM instance-based, always on | ≈ INR 6,380 | Yes, but costs more and needs service-to-service authentication |
+| **Combined, instance-based: 0.25 + 1 + 1 vCPU (chosen)** | **≈ INR 5,720** | Yes, as already verified |
+
+The split as proposed fails for four reasons:
+- **Frontend concurrency.** Below 1 vCPU, Cloud Run requires concurrency 1 and request-based billing. The console holds an open notifications stream (SSE) for up to an hour, so one user would block every other request.
+- **Lost spend records.** LiteLLM writes spend records and budget counters in background batches. With request-based billing it gets CPU only while a request is open, and scaling to zero ends the process before the batch is written. A gateway restart already lost 4 of 34 entries in the rehearsal (production-hardening L-1; deployment runbook). Under request-based billing this would recur at every scale-down, so budget enforcement would undercount.
+- **Cold starts.** Each start runs the gateway's database set-up, so a model call after idle time waits minutes.
+- **Service-to-service authentication.** Separate services need the backend reachable from the frontend service and the gateway from the backend. Without a VPC or load balancer that means signed ID tokens in nginx and in the model client: a redesign.
+
+The combined service also costs less. Its frontend container (0.25 vCPU, always on) costs less than a separate request-based frontend, which needs at least 1 vCPU.
+
+### 5.3 Estimated 15-day cost
+
+Basis:
+- asia-south1 list prices: cloud.google.com/run/pricing and /sql/pricing, read 06-Dec-2026;
+- Mumbai is Cloud Run Tier 1: $0.000018 per vCPU-s and $0.000002 per GiB-s;
+- Cloud SQL Mumbai: `db-f1-micro` $0.0126/h, SSD $0.204 per GB-month;
+- INR 96 per USD (conservative);
+- before taxes, without the free tier.
+
+| Item | INR |
+|---|---|
+| Cloud Run service: 2.25 vCPU + 2.75 GiB × 1,296,000 s | 5,723 |
+| Cloud SQL `db-f1-micro`, 360 h | 435 |
+| Cloud SQL 10 GB SSD | 97 |
+| Monitoring alert condition | 71 |
+| Internet egress (~3 GB) | 35 |
+| Secret Manager | 26 |
+| Cloud Storage | 14 |
+| Artifact Registry | 12 |
+| Cloud Run jobs | 5 |
+| Cloud Scheduler, Logging (within free allowances) | 0 |
+| Backups, PITR | 0 |
+| **Total** | **≈ 6,418** |
+
+If the billing account's Cloud Run free tier is unused, the total is about INR 5,916.
+
+If Cloud Run refuses a fractional sidecar CPU at deployment, the fallback is frontend 1 vCPU, at about INR 8,097 (above the INR 7,000 target). In that case the deployment stops and the owner decides.
+
+For comparison, the chosen service with `db-g1-small` comes to about INR 7,434, and with dedicated `db-custom-1-3840` about INR 8,785.
+
+Paid model calls stay off (`LLM_DAILY_BUDGET_INR=0`). Foundry usage, when authorised, is billed by Azure and is outside this estimate.
+
+### 5.4 Rollback during the run
+
+- **Application.** Redeploy the previous image tag.
+- **Database.** There is no backup and no PITR, so a destructive migration or data error cannot be undone from Google Cloud. Release only additive migrations during the run. A schema downgrade needs a confirmed data-loss decision.
+
+### 5.5 Day 15: shutdown and decommissioning (irreversible)
+
+1. **Retention and authorisation (owner, before anything is deleted).**
+   - Confirm in writing which business records must be retained, and that they were exported outside this project. The owner handles the exports; no database backup is created.
+   - Obtain written authorisation to delete the production data.
+   - Without both, stop here.
+2. **Stop intake.** Pause the scheduler job: `gcloud scheduler jobs pause agents-ops-check --location asia-south1`. Tell users the service is closing.
+3. **Destroy.** `make destroy` in the production checkout of `gcp-infra`:
+   - asks for the retention / authorisation confirmation and the project id;
+   - lifts deletion protection on the database and the data bucket only;
+   - runs `terraform destroy`: service, jobs, scheduler, database, data bucket, registry and images, secrets, service accounts, budget, alert;
+   - takes no final backup (`final_backup_config.enabled=false`).
+4. **State.** `make destroy-state` deletes the Terraform-state bucket. The state holds the generated passwords; soft delete is off, so it is gone immediately.
+5. **Verify.** `make leftovers` must list no service, job, scheduler job, SQL instance, SQL backup, bucket, repository or secret. After 1–2 days, check the billing report for the project: no charges after the deletion date.
+6. **Project.** If the project was created only for this run, `gcloud projects delete <project-id>` (30-day recovery window, no charges). Never delete or alter another project.
+7. **Shared resources, not deleted:**
+   - The Microsoft Foundry resource and its deployments: they are shared. The project-specific copy of the key is gone with Secret Manager. Rotating the Foundry key in Azure is recommended if no other system uses it, and is the Foundry owner's decision.
+   - The Outlook mailbox and its Entra app registration: if they were authorised later, revoke the app's consent or token for this deployment only.
+   - Local development environments are not affected.

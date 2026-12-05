@@ -246,8 +246,9 @@ def db_role_problems(conn) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """`python -m app.platform.ops check [--json] [--set name=value ...]`: the daily monitoring check.
-    Exit 0 = no alert, 1 = warnings, 2 = at least one critical alert."""
+    """`python -m app.platform.ops check [--json] [--no-gateway] [--set name=value ...]`: the daily monitoring check.
+    Exit 0 = no alert, 1 = warnings, 2 = at least one critical alert. --no-gateway skips the gateway readiness probe, for
+    a scheduled job that cannot reach a gateway listening on the service's localhost (the database signals still run)."""
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] != "check":
         print(main.__doc__)
@@ -262,7 +263,7 @@ def main(argv: list[str] | None = None) -> int:
     from app.db import SessionLocal
 
     with SessionLocal() as db:
-        snap = snapshot(db, gateway=True)
+        snap = snapshot(db, gateway="--no-gateway" not in argv)
         db.rollback()
     alerts = evaluate(snap, th)
     worst = 2 if any(a["severity"] == "critical" for a in alerts) else 1 if any(a["severity"] == "warning" for a in alerts) else 0
