@@ -2,6 +2,77 @@
 
 Only results that were actually executed are recorded here.
 
+## Standalone Master Data + production deployment preparation: 05-Dec-2026
+Report: `final-project-report.md` §1a, §8a. Branch `feat/master-data`.
+```
+backend full (langchain, _test DB at 0018): 462 passed / 75 skipped / 0 failed (31 min)
+  new: tests/test_master_data.py 10 (RBAC, create/validate/duplicates/edit/status/audit, referential rules, import
+  preview/confirm/all-or-nothing/updates/column mapping, templates/export/formula injection, audit masking, standalone
+  guards: no invented stock/dates/prices/FX/credit, live-profile refusal of synthetic data and demo seed, AG-02/AG-04
+  workflow on application-maintained data only after deleting every fixture row); downgrade guard test
+alembic check (test DB at 0018): no drift; ruff clean; skills check 18/0
+gateway harness (langchain): 48 passed / 2 skipped; SDK full suite not repeated (no runtime change)
+frontend: vitest all pass (+3), lint + typecheck clean, build OK, verify:dist OK;
+  playwright mock 112 passed / 1 failed (sidebar count expectation; updated) / 15 skipped; navigation spec re-run 32/32;
+  a11y PROPOSED-MDM /master-data/customers: 0 violations
+playwright live on the production build + latest backend (isolated _test DB): 2/2; master data via the console OK
+gcp-infra: terraform fmt + validate OK (init -backend=false; nothing planned or applied)
+no migration run against the development database by this work (it is at 0018 after the 19:49 API restart outside
+  this work; additive); :8000 API untouched by this work; 0 tokens
+```
+
+## Stages 14-16 closure checks: 05-Dec-2026
+Report: `final-project-report.md`.
+```
+playwright live (production build: vite preview of dist/, latest backend on the isolated _test DB, API :8011): 2/2 passed
+  (Chapter 13 live journey; SQ-0 evidence-based review in the browser)
+config fail-safe CLI: production with nothing set, production without agent keys / Outlook secret, pilot sending without
+  authorisation or allowlist -> REFUSED (exit 1) in all three
+migration downgrade guard: refused without --confirm-data-loss; targeted tests 24/24 (test_production_hardening subset)
+full suites not re-run: the only code change is the downgrade branch of the migrate CLI (no other caller)
+0 tokens; no mailbox; no external send; :8000 API and development database untouched
+```
+
+## Stage 13 production hardening: 05-Dec-2026
+Report: `production-hardening-report.md`; matrix: `production-readiness-plan.md`. Branch `feat/production-hardening`.
+```
+backend full: langchain 451 passed / 75 skipped / 0 failed (39 min 46 s); sdk 451 / 75 / 0 (23 min 33 s)
+  new: test_production_hardening.py 39 (profiles, route inventory 118 routes / CSRF on 46 mutating, login, password,
+  provisioning CLI, headers, body limit, readiness, metrics, ops alerts, JOB-15 tamper detection, role check, shutdown)
+gateway harness (0 tokens): sdk 48 passed / 2 skipped; langchain 48 / 2 (clean re-run; first run interrupted by Windows
+  sleep 10:51-18:21: 47 passed + 1 fixture ReadTimeout, not counted)
+ruff clean; alembic check clean; skills check 18/0
+frontend: lint + typecheck clean; vitest 109/109; build OK (no warnings); verify:dist OK;
+  playwright mock 112 passed / 15 skipped / 0 failed / 0 flaky; playwright live NOT re-run this stage
+isolated Docker rehearsal: smoke 21/21, flow 5/5, graceful restart, SIGKILL mid-model-call (2 tasks recovered on attempt
+  2), DB outage (503 -> self-recovery), split worker process, rollback 9 s / roll-forward 11 s; production profile 26/26
+backup/restore: rehearsal DB FAITHFUL 10/10 (incl. files), dev-DB read-only copy 9/9, verify_database 16/16
+dependency audit: pip-audit 0 known (backend 77, gateway 144); npm prod 1 high (zod 3, client-only), dev 2 critical (vitest)
+0 tokens; no mailbox; no external send; development database only read (snapshot dump); :8000 API untouched
+```
+
+## Automated acceptance (UAT waived by owner decision), SQ0/2, frontend stability: 05-Dec-2026
+Report: `automated-acceptance-report.md`; readiness: `production-readiness-plan.md`. Branch `feat/acceptance-readiness`.
+```
+115 UAT cases (generated from the results): 96 pass (full coverage), 15 pass (partial coverage), 0 fail, 3 not automated,
+  1 n/a (preparation step); 20 still need human judgment. Manual UAT: WAIVED by owner decision (not passed).
+backend full: langchain 412 passed / 75 skipped / 0 failed (37 min 19 s); sdk 412 / 75 / 0 (25 min 30 s)
+  new: test_uat_acceptance.py 15, test_sq0_resolution.py 9; test_sq0_guard note-only test rewritten (stricter)
+gateway harness (real LiteLLM, mock upstream, guardrails on, 0 tokens): langchain 48 passed / 2 skipped; sdk 48 / 2
+ruff clean; alembic check (test DB at 0017) clean; skills check 18/0
+frontend: lint + typecheck clean; vitest 107/107; npm run build OK (no warnings, 16 s); verify:dist OK;
+  playwright mock 112 passed / 15 skipped / 0 failed / 0 flaky (16 min 54 s)
+  a11y flake fixed at the root cause (loader status text pulsed to 1.7:1 contrast; scan now waits for the rendered
+  screen): UI-PR-09 x20 20/20; full a11y x3 141/141
+playwright live against the _test database (API :8011, console :5183): live.chapter13 + live.acceptance 2/2 passed
+  (SQ-0 review in the browser end to end; axe on real-data comparison and review pages: 0 violations)
+defects fixed: KL-01/OBS-01 + two SQ-0 bypasses (SQ0/2), D-AT-01 empty review note via API, OBS-02, OBS-03,
+  review-queue conflict count, live-spec sign-in (test defect), A11Y-01
+0 tokens; no real mailbox; no external send; development database and the :8000 API untouched
+```
+Run incident (not a defect): one pytest call was started while the acceptance API used the test database; it could not
+connect (role connection limit) and was discarded. The test database was reset before every reported run.
+
 ## SQ-0 guard, MA-1 attribution, C13 live delay step: 04-Dec-2026
 Report: `stage-sq0-ma1-c13-report.md`.
 ```

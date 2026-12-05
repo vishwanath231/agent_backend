@@ -200,6 +200,15 @@ def j_retention() -> str:
     return "idempotency keys and expired sessions purged (business data retention: OQ-28)"
 
 
+def j_audit_verify() -> str:
+    """JOB-15 (production readiness, P-04 §8 tamper evidence): recompute the audit hash chain daily. A broken chain fails
+    the job (last_status=error), notifies auditors and administrators, and raises the AUDIT_CHAIN_BROKEN alert."""
+    from app.platform import ops
+
+    with SessionLocal() as db:
+        return ops.verify_audit_chain(db)
+
+
 JOBS = [
     Job("JOB-01", "mail poll (Outlook)", get_settings().outlook_poll_seconds, None, j_mail_poll),
     Job("JOB-02", "follow-ups due", 900, None, j_followups),
@@ -214,6 +223,7 @@ JOBS = [
     Job("JOB-12", "lease recovery / peer timeouts", 60, None, j_leases),
     Job("JOB-13", "retention", None, (2, 0), j_retention),
     Job("JOB-14", "scheduled policy activation (S-5)", 60, None, j_policy_activation),
+    Job("JOB-15", "audit chain verification", None, (3, 0), j_audit_verify),
 ]
 # JOB-01 polls the Outlook mailbox when one is connected; the simulator/.eml path needs no poll.
 # JOB-09 (retrieval index refresh) is not built: similar-quote retrieval SA-FR-31 is P3/PROPOSED.
@@ -270,8 +280,16 @@ class Scheduler:
         self._th = threading.Thread(target=self._loop, daemon=True, name="scheduler")
         self._th.start()
 
-    def stop(self) -> None:
+    def stop(self, timeout_s: float = 10) -> None:
+        """Stop after the job that is running (if any); a job cut short keeps its lock for at most 10 minutes."""
         self._stop.set()
+        if self._th:
+            self._th.join(timeout=timeout_s)
+            if self._th.is_alive():
+                log.warning("scheduler: a job was still running at shutdown; its lock expires on its own")
+
+    def alive(self) -> bool:
+        return bool(self._th and self._th.is_alive())
 
     def _loop(self) -> None:
         while not self._stop.is_set():

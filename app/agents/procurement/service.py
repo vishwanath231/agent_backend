@@ -11,6 +11,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.platform import masterdata as md
 from app.core.money import D, money, pct, unit_price
 from app.core.timeutil import now, today_ist
 from app.models.master import FxRate, Item
@@ -34,7 +35,8 @@ def pr_quantity(shortage: Decimal, moq: Decimal | None, lot: Decimal | None) -> 
 def sourcing_terms(db: Session, item_id: str) -> tuple[Decimal | None, Decimal | None]:
     """MOQ/lot from approved supplier-item records (smallest MOQ among approved suppliers)."""
     rows = db.execute(select(SupplierItem).join(Supplier, Supplier.id == SupplierItem.supplier_id)
-                      .where(SupplierItem.item_id == item_id, Supplier.approved.is_(True), SupplierItem.approved_for_item.is_(True))).scalars().all()
+                      .where(SupplierItem.item_id == item_id, Supplier.approved.is_(True), SupplierItem.approved_for_item.is_(True),
+                             *md.where_usable(SupplierItem), *md.where_usable(Supplier))).scalars().all()
     if not rows:
         return None, None
     best = min(rows, key=lambda r: r.moq or Decimal(0))
@@ -49,13 +51,13 @@ def compute_performance(db: Session, supplier_id: str) -> SupplierPerformance:
     since = today_ist() - timedelta(days=365)
     due = on_time = 0
     for ph in db.execute(select(PurchaseHistory).where(PurchaseHistory.supplier_id == supplier_id,
-                                                       PurchaseHistory.due_date.is_not(None))).scalars():
+                                                       PurchaseHistory.due_date.is_not(None), *md.where_usable(PurchaseHistory))).scalars():
         if since <= ph.due_date <= today_ist():
             due += 1
             if ph.received_date and ph.received_date <= ph.due_date:
                 on_time += 1
     inc = db.execute(select(QualityIncident).where(QualityIncident.supplier_id == supplier_id,
-                                                   QualityIncident.incident_date >= since)).scalars().all()
+                                                   QualityIncident.incident_date >= since, *md.where_usable(QualityIncident))).scalars().all()
     perf = db.get(SupplierPerformance, supplier_id) or SupplierPerformance(supplier_id=supplier_id)
     perf.due, perf.on_time = due, on_time
     perf.otd_pct = pct(Decimal(on_time) * 100 / due) if due else None
@@ -68,7 +70,8 @@ def compute_performance(db: Session, supplier_id: str) -> SupplierPerformance:
 
 
 def last_price(db: Session, supplier_id: str, item_id: str) -> PurchaseHistory | None:
-    return db.execute(select(PurchaseHistory).where(PurchaseHistory.supplier_id == supplier_id, PurchaseHistory.item_id == item_id)
+    return db.execute(select(PurchaseHistory).where(PurchaseHistory.supplier_id == supplier_id, PurchaseHistory.item_id == item_id,
+                                                    *md.where_usable(PurchaseHistory))
                       .order_by(PurchaseHistory.po_date.desc()).limit(1)).scalar_one_or_none()
 
 
@@ -76,8 +79,10 @@ def supplier_lookup(db: Session, item_id: str, need_by: date | None = None) -> d
     """OUT-PR-01 approved supplier list per item with last price, lead time, OTD, incidents and risk flags."""
     pol = policies.get(db, "procurement")
     rows = []
-    for si in db.execute(select(SupplierItem).where(SupplierItem.item_id == item_id)).scalars():
+    for si in db.execute(select(SupplierItem).where(SupplierItem.item_id == item_id, *md.where_usable(SupplierItem))).scalars():
         s = db.get(Supplier, si.supplier_id)
+        if not md.usable(s):
+            continue
         perf = compute_performance(db, s.id)
         lp = last_price(db, s.id, item_id)
         flags = []
@@ -110,8 +115,11 @@ def supplier_lookup(db: Session, item_id: str, need_by: date | None = None) -> d
 
 
 def fx_rate(db: Session, currency: str, on: date) -> FxRate | None:
-    return db.execute(select(FxRate).where(FxRate.currency == currency, FxRate.rate_date <= on)
-                      .order_by(FxRate.rate_date.desc()).limit(1)).scalar_one_or_none()
+    fx = db.execute(select(FxRate).where(FxRate.currency == currency, FxRate.rate_date <= on, *md.where_usable(FxRate))
+                    .order_by(FxRate.rate_date.desc()).limit(1)).scalar_one_or_none()
+    if fx is not None and md.standalone() and (on - fx.rate_date).days > int(md.limits(db)["fx_max_age_days"]):
+        return None  # stale rate: a gap for a person (PR-BR-05), never an old rate silently
+    return fx
 
 
 def landed(db: Session, sq: SupplierQuotation) -> tuple[Decimal | None, dict, list[str]]:

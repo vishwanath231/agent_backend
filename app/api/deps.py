@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import enum
 import hashlib
+import hmac
 import json
 from collections.abc import Callable
 from datetime import date, datetime
@@ -31,7 +32,7 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> User:
         raise Unauthorized("session expired")
     if request.method not in SAFE:
         hdr = request.headers.get("X-CSRF-Token")
-        if not hdr or hdr != sess.csrf_token:
+        if not hdr or not hmac.compare_digest(hdr.encode(), sess.csrf_token.encode()):
             raise Forbidden("CSRF token missing or invalid", code="CSRF_FAILED")
     user = db.get(User, sess.user_id)
     if user is None or not user.active:

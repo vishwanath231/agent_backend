@@ -1,5 +1,9 @@
 # Backup and recovery
 
+> **Superseded for operations (05-Dec-2026):** use `scripts/db_backup.py` and `docs/operations/backup-and-restore.md`
+> (snapshot-consistent dump with a manifest, restore only into a new database, faithful-restore verification, drilled).
+> The manual commands below remain valid background.
+
 Status: the logical dump/restore below was executed on 03-Dec-2026 against the compose database. `verify_database.py`
 on the restored copy passed 16/16, including privileges, triggers and the audit chain; the scratch copy was then
 dropped. It has not been exercised on a production server, and the application schedules no backup job.
@@ -43,4 +47,4 @@ audit rows fails it.
 - Monthly restore drill into a scratch database, with `verify_database.py` and a row-count comparison.
 - Retention: the audit log is never purged by the application (`j_retention` removes only expired sessions and
   idempotency keys). Any archival of old audit rows is a DBA procedure that preserves the hash chain.
-- Before any `python -m app.migrate downgrade`, take a backup. Downgrades of the baseline revisions drop tables.
+- Before any `python -m app.migrate downgrade <rev> --confirm-data-loss` (refused without the flag), take a backup. Downgrades of the baseline revisions drop tables; 0017 drops the attribution ids. Prefer restoring the pre-migration backup.

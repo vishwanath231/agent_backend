@@ -207,3 +207,18 @@ These rows take precedence over the earlier tables and the "Status corrections".
 | UAT-PR-06 PO send blocked without approval | **TESTED** | `execution.execute_send` → `approvals.verify_for_execution` | `test_uat_controls::test_uat_pr_06_po_send_blocked_without_approval` |
 | P-04 §11 tests 1 and 7 | **TESTED** | execution service; `mail.outbound_mode`, `recipient_allowed` | `test_uat_controls::test_p04_11_1_…`, `test_p04_11_7_…` |
 | P-04 approval expiry and delegation | **TESTED** | `approvals.expire_if_due` (JOB-05), `_user_can_act` | `test_uat_controls::test_approval_expiry_job_expires_and_nothing_can_be_sent`, `test_delegation_is_honoured_only_while_current` |
+
+## Automated acceptance and SQ0/2 (05-Dec-2026, branch `feat/acceptance-readiness`)
+Owner decision: manual UAT waived and replaced by automated acceptance (`docs/implementation/automated-acceptance-report.md`,
+115 cases mapped). These rows take precedence over the earlier tables. Business-owner UAT is recorded as WAIVED, not passed.
+
+| ID | Status now | Implementation | Tests |
+|---|---|---|---|
+| PR-FR-13 human review queue | **TESTED** (defect D-AT-01 fixed) | review PATCH requires a reasoned note (≥ 5 characters) for every correction | `test_uat_acceptance::test_uat_04_25_…` |
+| PR-FR-14 / PR-FR-15 / PR-FR-16 SQ-0 guard | **TESTED** (SQ0/2) | reasons sticky; resolved only with corrected commercial evidence (supplier document, required corrections, grounded numbers, note); resolution bound to the commercial values; legacy note-only resolutions void; resolutions in the AP-SUP-SELECT package; review screen "Resolve with evidence" | `test_sq0_guard.py` (26), `test_sq0_resolution.py` (9), frontend `sq-guard-review.test.tsx` (6), `comparison-page.test.tsx`, `e2e/live.acceptance.spec.ts` |
+| PR-FR-17 unapproved supplier | **TESTED** | exception reason on RFQ add and on selection | `test_uat_acceptance::test_uat_04_02_…`, `test_xwf01_scenario` |
+| PR-FR-22 confirmation / ETA (buyer-recorded) | **TESTED** | `/purchase-orders/{id}/confirmation` later ETA → WF-04 | `test_uat_acceptance::test_uat_04_07_to_18_and_31_…` |
+| SA-FR-02 classification (noise, complaint) | **TESTED** | fixture classifier; complaint notifies the Sales Head | `test_uat_acceptance::test_uat_02_02_…` |
+| SA-FR-20 customer response tracking | **TESTED** (was IMPLEMENTED) | reply intents question / negotiate / reject / accept; follow-ups closed | `test_uat_acceptance::test_uat_02_22_…` |
+| SA-FR-22 reports | **TESTED** (API) | `/sales/reports/{kind}` | `test_uat_acceptance::test_uat_02_26_…` |
+| P-05 agent control (pause/resume), emergency stop queueing | **TESTED** | `/agents/{id}/pause|resume`, `/emergency-stop` | `test_uat_acceptance::test_uat_ui_16_…`, `::test_uat_ui_17_…` |

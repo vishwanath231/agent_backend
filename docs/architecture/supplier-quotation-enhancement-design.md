@@ -453,6 +453,26 @@ comparisons carry the new row data.
 
 These limits are why v3 moves the terms into the extraction contract (§6), with the guard kept as a safety net.
 
+### 7.1a SQ0/2: resolution only with corrected commercial evidence (implemented 05-Dec-2026, owner-approved)
+
+The acceptance review found that a reason could be cleared with a written note only (KL-01), that editing the extracted
+quantity or unit made a field-based reason disappear, and that a resolved quotation's values could be changed afterwards.
+SQ0/2 (`quote_guard.py`, `PATCH /procurement/supplier-quotations/{id}`):
+
+| Rule | Behaviour | Refusal code |
+|---|---|---|
+| Evidence required | `resolve` needs `evidence` (pdf with text layer, xlsx, txt or eml, ≤ 10 MB), stored as artifact `sq_review_evidence` (procurement.read only) | `EVIDENCE_REQUIRED`, `EVIDENCE_TYPE`, `EVIDENCE_UNREADABLE` |
+| New evidence | not the quotation's own source document or text | `EVIDENCE_IS_SOURCE` |
+| Corrections per code | discount: net unit price; UoM: unit = RFQ unit + price; quantity: qty = RFQ qty + price; charge: the charge amount | `CORRECTION_REQUIRED`, `CORRECTION_NOT_RFQ_BASIS` |
+| Grounded | each corrected number of the reason in the evidence (other corrections in the evidence or the source); the unit word in the evidence | `EVIDENCE_MISMATCH` |
+| Reason | note of at least 5 characters (also for every plain correction) | `REASON_REQUIRED` |
+| Sticky reasons | a blocking reason raised once stays (`carried`) until resolved; only a new supplier quotation starts afresh | — |
+| Bound resolution | `values_hash` over unit price, qty, unit, currency, freight, other charges, tax, total; a later change voids it (`void_resolutions`, audit `supplier_quotation.resolution_voided`); note-only resolutions from SQ0/1 are void | — |
+| Approval integrity | the AP-SUP-SELECT package lists the resolutions (who, when, evidence, corrected values); approval hooks and PO draft re-check | `QUOTE_NEEDS_REVIEW` |
+
+The review screen (UI-PR-07) shows the reasons, resolutions and voided resolutions, and offers "Resolve with evidence".
+Authorised exclusion (Q-14) is not available: no approved policy.
+
 ### 7.2 Commercial corrections supersede affected approvals (revision 2)
 
 Approvals stay bound to artifact id, version and hash (CLAUDE.md rule 3). In v3, any commercial correction that changes

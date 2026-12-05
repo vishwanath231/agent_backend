@@ -317,7 +317,7 @@ def submit_approval(ctx: Ctx) -> Envelope:
     checks = service.policy_checks(db, q)
     q.policy_flags = checks["flags"]
     if checks["blocked"]:
-        notifications.notify(db, role="finance", kind="credit_hold", title=f"Credit hold blocks {q.id}",
+        notifications.notify(db, role="finance", kind="credit_hold", title=f"{checks['blocked'].replace('_', ' ').capitalize()} blocks {q.id}",
                              body="SA-BR-04: Finance override needed before send approval", link=f"/sales/quotations/{q.id}",
                              dedupe_key=f"ch|{q.id}|{q.version}")
         return ok(AG, ctx.capability, f"blocked: {checks['blocked']}", {"quotation_id": q.id, "blocked": checks["blocked"]},

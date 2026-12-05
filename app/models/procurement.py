@@ -22,6 +22,7 @@ class Supplier(Base, Audited, Projection):
     payment_terms_days: Mapped[int | None] = mapped_column(Integer)
     advance_pct: Mapped[Decimal | None] = mapped_column()
     city: Mapped[str | None] = mapped_column(String(80))
+    active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
     __table_args__ = (
         UniqueConstraint("source_system", "external_ref"),
         CheckConstraint("gstin IS NULL OR gstin ~ '^[0-9]{2}[A-Z0-9]{13}$'", name="gstin_format"),
@@ -40,6 +41,7 @@ class SupplierItem(Base, Audited, Projection):
     lead_time_days: Mapped[int | None] = mapped_column(Integer)
     moq: Mapped[Decimal | None] = mapped_column()
     lot_size: Mapped[Decimal | None] = mapped_column()
+    active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
     __table_args__ = (
         UniqueConstraint("supplier_id", "item_id"),
         CheckConstraint("moq IS NULL OR moq > 0", name="moq_positive"),
@@ -61,6 +63,7 @@ class PurchaseHistory(Base, Audited, Projection):
     currency: Mapped[str] = mapped_column(String(3), default="INR")
     due_date: Mapped[date | None] = mapped_column(Date)
     received_date: Mapped[date | None] = mapped_column(Date)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
     __table_args__ = (
         UniqueConstraint("po_ref", "item_id"),
         Index(None, "item_id", text("po_date DESC")),  # 16.3.16 (item_id, po_date DESC)

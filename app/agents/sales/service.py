@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.platform import masterdata as md
 from app.core.errors import Conflict, Invalid
 from app.core.money import D, money, pct
 from app.core.timeutil import now, today_ist
@@ -107,9 +108,16 @@ def policy_checks(db: Session, q: Quotation) -> dict[str, Any]:
     cust = db.get(Customer, q.customer_id) if q.customer_id else None
     if cust is None:
         flags.append({"code": "UNKNOWN_CUSTOMER", "detail": "customer not matched to master; Sales Head must review"})
+    elif not md.usable(cust):
+        blocked = "CUSTOMER_INACTIVE"
+        flags.append({"code": "CUSTOMER_INACTIVE", "detail": "the customer master record is inactive or not maintained; Sales Head must review"})
     elif cust.credit_hold and not (cust.credit_override_until and cust.credit_override_until >= today_ist()):
         blocked = "CREDIT_HOLD"
         flags.append({"code": "CREDIT_HOLD", "detail": "SA-BR-04: send approval blocked until Finance override"})
+    elif md.standalone() and md.stale(cust.credit_verified_at, md.limits(db)["credit_max_age_days"]):
+        blocked = "CREDIT_UNVERIFIED"
+        flags.append({"code": "CREDIT_UNVERIFIED", "detail": "customer credit not verified by Finance within "
+                      f"{md.limits(db)['credit_max_age_days']} days (Master Data > Customer credit); send approval blocked"})
     qp = policies.get(db, "quotation")
     m = (q.internal or {}).get("margin_pct")
     if m is not None and D(m) < D(qp["min_margin_pct"]):

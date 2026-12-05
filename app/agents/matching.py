@@ -8,6 +8,7 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.platform import masterdata as md
 from app.models.master import Item
 from app.models.procurement import Supplier
 from app.models.sales import Customer, CustomerContact
@@ -23,28 +24,28 @@ def _norm(s: str) -> str:
 def match_customer(db: Session, *, gstin: str | None, email: str | None, phone: str | None, name: str | None) -> tuple[Customer | None, str | None, Decimal]:
     """Cascade GSTIN -> contact email -> phone -> non-public domain -> fuzzy name. Returns (customer, method, confidence)."""
     if gstin:
-        c = db.execute(select(Customer).where(Customer.gstin == gstin)).scalar_one_or_none()
+        c = db.execute(select(Customer).where(Customer.gstin == gstin, *md.where_usable(Customer))).scalar_one_or_none()
         if c:
             return c, "gstin", Decimal("0.99")
     if email:
-        cc = db.execute(select(CustomerContact).where(CustomerContact.email == email.lower())).scalar_one_or_none()
-        if cc:
+        cc = db.execute(select(CustomerContact).where(CustomerContact.email == email.lower(), *md.where_usable(CustomerContact))).scalar_one_or_none()
+        if cc and md.usable(db.get(Customer, cc.customer_id)):
             return db.get(Customer, cc.customer_id), "contact_email", Decimal("0.97")
     if phone:
         digits = re.sub(r"\D", "", phone)[-10:]
         if digits:
-            for c in db.execute(select(Customer).where(Customer.phone.is_not(None))).scalars():
+            for c in db.execute(select(Customer).where(Customer.phone.is_not(None), *md.where_usable(Customer))).scalars():
                 if re.sub(r"\D", "", c.phone or "")[-10:] == digits:
                     return c, "phone", Decimal("0.9")
     if email and "@" in email:
         dom = email.split("@", 1)[1].lower()
         if dom not in PUBLIC_DOMAINS:
-            c = db.execute(select(Customer).where(Customer.domain == dom)).scalar_one_or_none()
+            c = db.execute(select(Customer).where(Customer.domain == dom, *md.where_usable(Customer))).scalar_one_or_none()
             if c:
                 return c, "domain", Decimal("0.9")
     if name:
         best, score = None, 0.0
-        for c in db.execute(select(Customer)).scalars():
+        for c in db.execute(select(Customer).where(*md.where_usable(Customer))).scalars():
             r = difflib.SequenceMatcher(None, _norm(name), _norm(c.name)).ratio()
             if r > score:
                 best, score = c, r
@@ -55,12 +56,12 @@ def match_customer(db: Session, *, gstin: str | None, email: str | None, phone: 
 
 def match_supplier(db: Session, email: str) -> Supplier | None:
     email = email.lower()
-    s = db.execute(select(Supplier).where(Supplier.email == email)).scalar_one_or_none()
+    s = db.execute(select(Supplier).where(Supplier.email == email, *md.where_usable(Supplier))).scalar_one_or_none()
     if s:
         return s
     dom = email.split("@", 1)[1] if "@" in email else ""
     if dom and dom not in PUBLIC_DOMAINS:
-        return db.execute(select(Supplier).where(Supplier.domain == dom)).scalar_one_or_none()
+        return db.execute(select(Supplier).where(Supplier.domain == dom, *md.where_usable(Supplier))).scalar_one_or_none()
     return None
 
 
@@ -88,9 +89,9 @@ def match_item(db: Session, *, code: str | None, text: str, drawing_refs: list[s
     """Returns (item, confidence, method). No match -> (None, 0, 'none'): SA-BR-01 no SKU -> no price."""
     if code:
         it = db.get(Item, code.upper())
-        if it:
+        if md.usable(it):
             return it, Decimal("0.99"), "code"
-    items = list(db.execute(select(Item).where(Item.active.is_(True), Item.item_type == "FG")).scalars())
+    items = list(db.execute(select(Item).where(Item.active.is_(True), Item.item_type == "FG", *md.where_usable(Item))).scalars())
     for it in items:
         if it.drawing_ref and any(it.drawing_ref.lower() in d.lower() for d in drawing_refs):
             return it, Decimal("0.95"), "drawing_ref"

@@ -89,8 +89,8 @@ def seed_system(db: Session) -> int:
 
 def seed_demo(db: Session) -> int:
     """Demo users + Chapter 13 fixture masters (development/test/demo only). Returns rows inserted (0 = already there)."""
-    if _settings().app_env == "production":
-        raise RuntimeError("demo seed refused in production: demo users and fixture records are not business data")
+    if _settings().is_live:
+        raise RuntimeError(f"demo seed refused in {_settings().app_env}: demo users and fixture records are not business data")
     seed_system(db)
     pw_hash = None
     users = []

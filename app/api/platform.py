@@ -100,11 +100,16 @@ def inbound(body: InboundIn, user: User = Depends(current_user), db: Session = D
 
 @router.post("/mail/inbound/eml", status_code=201)
 async def inbound_eml(mailbox: str = Form(...), file: UploadFile = File(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Mail simulator, .eml upload. Disabled outside development/demo like /mail/inbound: in pilot and production, inbound
+    mail comes only from the connected mailbox (security hardening, 05-Dec-2026)."""
+    if not get_settings().is_dev:
+        raise Forbidden("mail simulator is disabled outside development/demo")
     _mail_allowed(user, mailbox)
     raw = await file.read()
     if len(raw) > 20 * 1024 * 1024:
         raise Invalid("file too large")
     msg, created = mail.ingest(db, mail.parse_eml(raw, mailbox))
+    audit.record(db, user.id, "mail.simulated", "mail_message", msg.id, {"mailbox": mailbox, "source": "eml", "duplicate": not created})
     db.commit()
     return {"message_id": msg.id, "thread_id": msg.thread_id, "duplicate": not created}
 
@@ -159,8 +164,13 @@ def artifact(aid: str, user: User = Depends(current_user), db: Session = Depends
             raise NotFound("artifact not found")
     elif art.kind == "quotation_pdf" and not can(user, "sales.read"):
         raise NotFound("artifact not found")
-    elif art.kind in {"po_pdf", "rfq_pdf"} and not can(user, "procurement.read"):
+    elif art.kind in {"po_pdf", "rfq_pdf", "sq_review_evidence"} and not can(user, "procurement.read"):
         raise NotFound("artifact not found")
+    elif art.kind == "master_data_import":
+        from app.platform import mdm
+
+        if not mdm.can_write(user, art.entity_id or ""):  # source files of imports: the data type's maintainers only
+            raise NotFound("artifact not found")
     # Attachments are served as downloads, never rendered inline (untrusted content).
     return Response(data, media_type="application/octet-stream", headers={"Content-Disposition": f'attachment; filename="{art.filename}"',
                                                                           "X-Content-Type-Options": "nosniff"})
@@ -427,7 +437,11 @@ def policy_versions(key: str, user: User = Depends(require("policies.read")), db
 
 def _mask_audit(user: User, items: list[dict]) -> list[dict]:
     """Policy-change entries carry the old and new values; mask the quotation margin floor for callers without
-    `policies.margin_view`. The stored row and its hash are untouched (the chain is verified server-side)."""
+    `policies.margin_view`. Sensitive master data (credit, prices, purchase prices, routing costs) shows values only to
+    users who may read that data. The stored row and its hash are untouched (the chain is verified server-side)."""
+    from app.platform import mdm
+
+    items = [mdm.mask_audit_details(user, it) for it in items]
     if can(user, "policies.margin_view"):
         return items
     for it in items:
