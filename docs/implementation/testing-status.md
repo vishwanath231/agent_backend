@@ -17,7 +17,8 @@ frontend: vitest all pass (+3), lint + typecheck clean, build OK, verify:dist OK
   a11y PROPOSED-MDM /master-data/customers: 0 violations
 playwright live on the production build + latest backend (isolated _test DB): 2/2; master data via the console OK
 gcp-infra: terraform fmt + validate OK (init -backend=false; nothing planned or applied)
-development database NOT migrated (still 0017); :8000 API untouched; 0 tokens
+no migration run against the development database by this work (it is at 0018 after the 19:49 API restart outside
+  this work; additive); :8000 API untouched by this work; 0 tokens
 ```
 
 ## Stages 14-16 closure checks: 05-Dec-2026

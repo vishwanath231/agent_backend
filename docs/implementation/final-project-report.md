@@ -70,7 +70,9 @@ earlier reports, which remain the detailed evidence. Those reports are listed in
    Nothing was provisioned.
 10. **Migration.** `0018_master_data_status` adds `active` to 10 tables, plus `credit_verified_at/by` on customers.
     - Verified upgrade, plus `alembic check` with no drift, on the isolated test database.
-    - **The development database was not migrated.** It must be migrated before the API runs this branch.
+    - **Not run against the development database by this work.** At 19:49 IST the development API was restarted
+      outside this work and the development database is now at `0018`. The migration is additive (new columns default
+      to active), so no records changed, and that API reports ready on this branch.
 11. **Commits.** See §14.
 12. **Rollback.**
     - Source: `git switch feat/production-hardening` (the previous closure).
@@ -310,8 +312,9 @@ The detailed row-level matrix (R-1a…R-21) is in `production-readiness-plan.md`
    owner may change it.
 10. **Master data role mapping (A-MD-1)** is an assumption for the owner to confirm. Import is capped at 5 MB and
     5,000 rows per file.
-11. **The development database is at 0018 only after you migrate it.** Until then, the API refuses to start on this
-    branch, so switch back to `feat/production-hardening` to keep running on 0017.
+11. **The development database is at 0018** (migrated with the 19:49 API restart, outside this work). Running the
+    `feat/production-hardening` code again needs the 0018 columns removed: restore a backup, or run a confirmed
+    downgrade.
 
 ## 13. Remaining business decisions and external dependencies
 
@@ -344,7 +347,7 @@ All commits are local: nothing is pushed or merged.
 
 ```bash
 # agent-backend (PostgreSQL running; .env with DATABASE_URL etc.; LLM_MODE=mock, MAIL_MODE=simulator)
-.venv/Scripts/python -m app.migrate                    # schema to head (0018; the development database is still at 0017 until you run this)
+.venv/Scripts/python -m app.migrate                    # schema to head (0018; the development database is already at 0018)
 .venv/Scripts/python -m app.core.config check          # profile accepted?
 .venv/Scripts/python -X utf8 -m uvicorn app.main:app --port 8000
 # agent-frontend
