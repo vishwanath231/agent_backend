@@ -2,6 +2,22 @@
 
 Only results that were actually executed are recorded here.
 
+## 15-day production run preparation: 06-Dec-2026
+Branch `feat/ops-check-job` (backend) + gcp-infra `feat/15-day-minimum-cost`. No cloud resource created, 0 tokens.
+```
+targeted: tests/test_production_hardening.py::test_operational_alerts_and_daily_audit_verification  1 passed
+  (ops check --no-gateway skips only the gateway probe; the default still probes)
+ruff (changed files): clean
+ops-check job rehearsal (throw-away PostgreSQL 18.7, 0001 -> 0018_master_data_status with the migrate job's production
+  env; then the job's exact env, as agents_app, no METRICS_TOKEN): configuration accepted, no gateway probe, no writes
+  (audit rows 0 before and after), exit 2 = SCHEDULER_DOWN + AUDIT_NOT_VERIFIED (expected: no service running).
+  Without --no-gateway the same run reports GATEWAY_DOWN, which is why the job uses the flag.
+terraform fmt -check: clean; validate: Success
+terraform plan (offline copy: local backend, placeholder project, -refresh=false, budget module excluded because it
+  reads the billing account): 89 to add, 0 to change, 0 to destroy (+1 budget in the real plan)
+```
+Full backend suite not re-run: the change is the CLI flag plus its test; the rest of the code is unchanged since 54edabd.
+
 ## Standalone Master Data + production deployment preparation: 05-Dec-2026
 Report: `final-project-report.md` §1a, §8a. Branch `feat/master-data`.
 ```

@@ -1,5 +1,10 @@
 # Backup, restore and verification runbook
 
+> **15-day production run (owner decision 06-Dec-2026): no backups.** That deployment has no Cloud SQL automated
+> backups, no PITR, no final backup at deletion and no versioned copies of application files. The owner accepts the
+> risk. This runbook and `scripts/db_backup.py` do not apply to it; see `production-deployment.md` §5. Business records
+> that must be retained are exported separately by the owner before decommissioning.
+
 Status: tool and procedure implemented and **drilled on 05-Dec-2026** in the isolated rehearsal stack. Results are in
 `docs/implementation/production-hardening-report.md` §7. The application does not schedule backups itself; scheduling
 belongs to the hosting platform (§5). This document supersedes the manual commands in `docs/database/backup-recovery.md`.

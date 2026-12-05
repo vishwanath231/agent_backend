@@ -287,7 +287,7 @@ def test_readiness_reports_schema_drift_as_not_ready(client, monkeypatch):
     assert r.status_code == 503 and r.json()["status"] == "not_ready" and "9999_future" in r.json()["checks"]["schema"]
 
 
-def test_operational_alerts_and_daily_audit_verification(fresh_db):
+def test_operational_alerts_and_daily_audit_verification(fresh_db, monkeypatch):
     from datetime import timedelta
 
     from app.core.timeutil import now
@@ -319,6 +319,12 @@ def test_operational_alerts_and_daily_audit_verification(fresh_db):
     assert "SCHEDULER_DOWN" not in codes and "AUDIT_NOT_VERIFIED" not in codes and "AUDIT_CHAIN_BROKEN" not in codes
     assert codes["QUEUE_STALLED"] == "critical" and codes["LEASES_EXPIRED"] == "warning" and codes["EXTERNAL_ACTION_FAILED"] == "critical"
     assert ops.main(["check", "--json"]) == 2
+    # The scheduled ops-check job cannot reach the service's localhost gateway: --no-gateway skips only that probe.
+    probed: list[bool] = []
+    real = ops.snapshot
+    monkeypatch.setattr(ops, "snapshot", lambda db, gateway=False: probed.append(gateway) or real(db, gateway=False))
+    assert ops.main(["check", "--no-gateway"]) == 2 and ops.main(["check"]) == 2
+    assert probed == [False, True]
 
     # Tampering that bypasses the append-only trigger is caught by JOB-15, which notifies auditors and administrators.
     with SessionLocal() as db:

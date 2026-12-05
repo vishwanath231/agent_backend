@@ -13,7 +13,7 @@ is an example.
 | API ready | `GET /readyz` → 200 / **503** | DB reachable, schema at the code's head, this process's workers and scheduler threads running. JSON `checks` |
 | Worker / scheduler process | `python -m app.service ... --health-port N` → `GET /healthz` on 127.0.0.1 | separate process option |
 | Metrics | `GET /metrics` (Prometheus text; `METRICS_TOKEN` bearer) | never proxied by the console (nginx serves only `/api/`) |
-| Daily check | `python -m app.platform.ops check [--json]` | exit 0 ok / 1 warning / 2 critical; read-only |
+| Daily check | `python -m app.platform.ops check [--json] [--no-gateway]` | exit 0 ok / 1 warning / 2 critical; read-only. `--no-gateway` skips only the gateway readiness probe (for a job that cannot reach a gateway on the service's localhost) |
 | Audit integrity | JOB-15 daily 03:00 IST; `GET /api/v1/audit/verify` on demand | a break notifies auditors and administrators |
 | Gateway | `GET <gateway>/health/liveliness`, `/health/readiness`; spend log; `c2_reconcile.py --steps` | gateway administrator (master key), outside the app |
 | Logs | stdout JSON lines: `ts, level, logger, msg, trace_id[, task_id, workflow_id, agent_id, capability]` | secrets redacted; prompts and responses never logged |
@@ -65,6 +65,10 @@ Outside the app, the gateway administrator also checks daily:
   responsible roles.
 - **Scheduled check.** Run `python -m app.platform.ops check` from the host scheduler (cron, Windows Task Scheduler, or a
   Cloud Scheduler job in gcp-infra). On exit code 2, mail or page the on-call person. Who is on call is a business decision.
+  In gcp-infra (from branch `feat/15-day-minimum-cost`), the Cloud Run job `<prefix>-ops-check` runs
+  `ops check --no-gateway` daily at 08:30 IST, started by Cloud Scheduler. A failed execution (exit 1 or 2) raises the
+  optional e-mail alert (`alert_email`). Without an alert e-mail, read the job's execution history; `make ops-check` runs
+  it on demand. Gateway health is still covered by the service's probes and by the API's `GATEWAY_DOWN` check.
 - **Uptime.** Probe `/readyz` from the platform: Docker `HEALTHCHECK` (built into the image), compose `depends_on`, or a
   Cloud Run startup probe on `/readyz` with a liveness probe on `/healthz` (already in gcp-infra).
 - **Optional.** Scrape `/metrics` with Prometheus (token) and alert on the same conditions. Not required.
