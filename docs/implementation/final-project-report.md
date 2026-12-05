@@ -1,0 +1,283 @@
+# AG-02 Sales & CRM and AG-04 Procurement & Supplier agents: final project report
+
+Date: 05-Dec-2026. This report closes Stages 14–16 and covers the whole project. It supersedes the verdict sections of the
+earlier reports, which remain the detailed evidence. Those reports are listed in §2, and the evidence is in
+`uat/evidence/`.
+
+## 1. Executive summary
+
+| Dimension | Status |
+|---|---|
+| **Technical implementation** | **Complete** for the approved scope: AG-02, AG-04, the platform, the console, the LiteLLM gateway, production hardening |
+| **Technical testing** | **Complete**: backend 451 tests on each model runtime (0 failed) plus 1 targeted test added in Stage 14–16, gateway harness 48 on both, console 109 unit and 112 browser (mock), 2 real-backend browser tests against the production build, automated acceptance of the 115 UAT cases |
+| **Pilot rehearsal (technical)** | **Complete**: isolated full-stack rehearsal with restart, kill, outage, backup/restore, rollback and production-profile checks |
+| **Supervised live pilot** | **Pending**: prepared, not activated. It needs the owner's written authorisation and the external inputs in §13 |
+| **Business acceptance** | **Pending**: manual UAT was waived by owner decision. It has **not** passed. 25 cases stay open for the pilot |
+| **Production readiness** | **Not achieved**: blocked by owner decisions (hosting, identity, recovery targets, approvers, budgets, mailbox) and external dependencies (ERP, master data, peer agents, quotation rules Q-1…Q-15) |
+
+**Final verdict:** technically ready for a supervised pilot once its prerequisites are supplied. Not ready for production.
+
+## 2. Completed project stages
+
+| Stage | Outcome | Detailed record |
+|---|---|---|
+| Analysis and design | Requirements, traceability, ADRs, database design (9 schemas), HLD/LLD | `docs/analysis/`, `docs/architecture/` |
+| Build | AG-02, AG-04, platform (tasks, workflows, events, approvals, execution, audit), React console, PostgreSQL | `implementation-progress.md` |
+| Outlook mail, PostgreSQL switch, runtime skills | Outlook (delegated OAuth, off by default), 18 runtime skills, skill evaluation | `implementation-progress.md` |
+| LiteLLM gateway (ADR-016) | All model calls through per-agent virtual keys; no direct provider path | `docs/infrastructure/`, `llm-gateway.md` |
+| Review stages 1–3 | Requirements audit, governance follow-ups, policy versioning, SLA, dashboards, send window, UI consolidation | `docs/review/`, `next-steps.md` |
+| LangChain runtime + guardrails (ADR-023/024) | Model step on LangChain, SDK rollback kept, gateway guardrails | `langchain-litellm-closure-report.md` |
+| C2 / C2-R1 live validation | Small authorised live runs, exactly reconciled (USD 0.061 and C2-R1) | `c2-live-validation-report.md`, `c2r1-revalidation-report.md` |
+| SQ-0, MA-1, C13 | Supplier-quote fail-safe guard, per-call attribution, live delay step (USD 0.000969) | `stage-sq0-ma1-c13-report.md` |
+| UAT package → automated acceptance | Manual UAT waived by owner; 115 cases mapped to automated tests; SQ0/2 evidence-based review | `automated-acceptance-report.md` |
+| Stage 13 production hardening | Fail-safe profiles, auth, provisioning, ops monitoring, backup/restore, rehearsed deployment | `production-hardening-report.md` |
+| Stages 14–16 (this report) | Real-backend browser verification, fail-safe credential checks, limitation closure, pilot inputs, final assessment | this document |
+
+## 3. Final system architecture
+
+```
+Browser ─HTTPS─▶ agent-frontend (nginx, React build) ──/api──▶ agent-backend (FastAPI)
+                                                               ├─ workers + scheduler (in-process, or app.service)
+                                                               ├─ workflow engine, events outbox, approvals, execution (sole external writer)
+                                                               ├─ AG-02 Sales & CRM, AG-04 Procurement & Supplier, simulated AG-03/05/08
+                                                               ├─ PostgreSQL 18 (manufacturing_agents: 9 schemas; roles migrator/app/readonly)
+                                                               └─ LangChain model step ─agent virtual keys─▶ LiteLLM gateway ─▶ Claude (Haiku 5.5 / Sonnet 5.5)
+                                                                                                  (guardrails, budgets, limits; schema litellm)
+```
+
+- **Deterministic logic in code.** The model only classifies and extracts from untrusted text into schemas, and numbers
+  must be grounded in the source.
+- **Approvals.** Bound to the artifact hash, with no self-approval.
+- **External writes.** Only `platform/execution.py` performs them, with idempotent execution keys.
+
+## 4. AG-02 and AG-04 implemented functionality
+
+| Agent | Implemented (tested) |
+|---|---|
+| **AG-02 Sales & CRM** | Mail intake and classification; enquiry extraction with evidence; customer matching; feasibility through simulated AG-03/05; quotation drafting and pricing in code (margin floor, cost masking); approval-gated send; follow-ups; opportunities, pipeline, reports; SLA; daily summaries |
+| **AG-04 Procurement & Supplier** | Shortage → requirement → requisition → RFQ (approval-gated); supplier-quotation extraction (e-mail, PDF, Excel) under the SQ-0 guard; comparison and recommendation only for clean quotes; supplier selection and PO approvals; PO issue (fixture ERP); confirmations, ETA and delay workflow WF-04; supplier follow-ups and performance |
+| **Cross-agent** | Chapter 13 scenario XWF-01 end to end; peer agents simulated and labelled |
+
+Out of scope by decision: AG-00, supplier quotation v3, multi-item RFQs, other departmental agents, live ERP,
+Q-1…Q-15 commercial rules.
+
+## 5. LangChain and LiteLLM implementation
+
+- **Model step.** LangChain `create_agent` with app middleware (`LLM_RUNTIME=langchain`). The original SDK loop is kept as
+  the rollback (`LLM_RUNTIME=sdk`). Both runtimes pass the full suites.
+- **Gateway.** LiteLLM v1.112.1 (pinned), one process, no Redis. Per-agent virtual keys carry budgets, rate and parallel
+  limits and expiry.
+- **Guardrails.** Credentials, payment data, prompt injection, tool allowlist. A block goes to human review: never retried,
+  never rerouted.
+- **Models.** Haiku 5.5 and Sonnet 5.5 only.
+- **Safety rules.** No LangSmith, LangGraph persistence or LangChain retries. No provider key in the app.
+- **Attribution.** Per call (MA-1), reconciled with the gateway spend log.
+
+## 6. Security and operational safeguards
+
+| Area | Safeguard |
+|---|---|
+| Configuration | 5 profiles. Pilot/production refuse demo data and passwords, mock model output, insecure cookies, weak secrets, CORS `*`/http, missing agent keys or Outlook credentials, unaccepted simulated integrations, external sends without written authorisation (and a recipient allowlist in the pilot), and a non-least-privilege DB role |
+| Authentication | Argon2id; server sessions ≤ 12 h; CSRF; secure cookies; lockout (audited); no account enumeration; password rules; self-service change; audited provisioning/leaver CLI with separation of duties |
+| Authorisation | 12 roles, server-side RBAC on every route (118 routes inventoried), row-level sales access, cost/margin masking, hash-bound approvals, no self-approval; administrators hold no business authority |
+| Supplier quotations | SQ0/2: risky quotes held, never ranked; cleared only with the supplier's corrected evidence; bound to the commercial values |
+| Data | Append-only, hash-chained audit with daily verification (JOB-15); least-privilege roles; backups with faithful-restore verification |
+| Surface | Security headers; body limits; OpenAPI off outside development; `/metrics` behind a token and never proxied |
+| Operations | Readiness/liveness, 21 alert conditions, emergency stop and pauses, graceful shutdown, lease recovery, gateway reconciliation |
+
+## 7. Automated acceptance results
+
+Manual UAT: **WAIVED by owner decision (not passed).**
+
+| Result | Count |
+|---|---|
+| UAT cases | 115 |
+| Pass, full coverage | 96 |
+| Pass, partial coverage | 15 |
+| Fail | 0 |
+| Not automated | 3 (UAT-UI-06, -27, -29) |
+| N/A (preparation step) | 1 |
+| Still need human judgment | 20 |
+
+Workbook: `uat/AG02-AG04_Automated_Acceptance_Report.xlsx`.
+
+## 8. Final technical verification results
+
+| Check | Result | Evidence |
+|---|---|---|
+| Backend regression, LangChain runtime / SDK runtime | 451 passed, 0 failed / 451 passed, 0 failed (75 skipped by design) | Stage 13 |
+| Gateway harness (real LiteLLM, guardrails, mock upstream), both runtimes | 48 passed each | Stage 13 |
+| Console unit / build / browser (mock) | 109/109 / OK / 112 passed, 0 failed, 0 flaky | Stage 13 |
+| **Real-backend browser tests on the production build** (`vite preview` of `dist/`) with the latest backend on the isolated `_test` database | **2/2 passed** (59 s): *Chapter 13 live: enquiry → governed quotation send → RFQ → supplier reply*; *SQ-0 in the browser: a discount quote is held, the recommendation is withheld, only supplier evidence resolves it*. Covers sign-in and role switching, RBAC-dependent screens, the approval flow, the SQ-0 evidence review, axe on real data | `uat/evidence/stage13/pw-live.json` |
+| **Production configuration fails safe** without credentials or integrations | refused, exit 1, in 3 cases: production with nothing set (SECRET_KEY, DATABASE_URL, cookies, mock mode, simulated integrations); credentials but no agent keys and Outlook without its secret; pilot sending without authorisation or allowlist | this stage (CLI) + Stage 13 production-profile check |
+| Deployment, backup, restore, monitoring, rollback | reused Stage 13 evidence, still valid (no material change since): smoke 21/21 and 26/26, restores FAITHFUL 10/10 and 9/9, recovery drills, rollback 9 s / 11 s | `production-hardening-report.md` §6–§7 |
+| Migration downgrade guard (new) | `downgrade` refused without `--confirm-data-loss`; targeted tests 24/24 | `tests/test_production_hardening.py` |
+| Dependencies | pip-audit 0 known (backend 77, gateway 144 packages) | Stage 13 |
+
+**Limitation reviews in this stage:**
+- **Zod advisory** (GHSA-mrhx-c7xc-m3w5, zod < 4.6.6, high).
+  - **Exposure:** zod validates only the signed-in user's own form input in the browser. The one collection schema (the
+    quotation `lines` array) has no size constraint, and API responses are never parsed with zod.
+  - **Verdict:** not reachable by an attacker.
+  - **Fix:** no compatible 3.x patch exists; the fix is zod 4, a major migration. No change was made.
+  - **Remaining risk:** a user can only exhaust their own browser tab. Upgrade at the next dependency cycle.
+- **Gateway cost records.**
+  - **Finding:** LiteLLM writes its spend log in batches and does not flush on restart. No minimal persistence setting
+    exists without redesign.
+  - **Mitigation (runbook):** stop the API, wait 30 s, then stop the gateway; reconcile after any gateway restart.
+  - **Remaining risk:** the app ledger is complete, but the gateway's own log can miss entries written seconds before a
+    restart.
+- **Migration rollback.** The restore-based procedure is retained. The CLI now refuses a destructive downgrade without
+  explicit confirmation, and the runbooks warn against downgrades.
+
+## 9. Deployment, monitoring and recovery readiness
+
+- **Deployment.** Reproducible images (Python 3.14 as tested, pinned dependencies and base digests). One-shot migrate job.
+  Readiness-gated start. Isolated compose stack and smoke checks (`deploy/stack/`). Runbook in `docs/operations/`.
+- **Monitoring.**
+  - `/readyz`, `/metrics`;
+  - `python -m app.platform.ops check` (exit 0/1/2);
+  - JOB-15 audit verification;
+  - gateway reconciliation for orphaned calls.
+- **Recovery.** All rehearsed:
+  - graceful shutdown;
+  - hard-kill lease recovery;
+  - self-recovery after a database outage;
+  - backup and restore into a new database with verification;
+  - application rollback;
+  - emergency stop.
+
+## 10. Pilot preparation and rehearsal results
+
+- **Preparation:** `docs/operations/pilot-entry-checklist.md`.
+  - **Configuration:** pilot profile, restricted keys (USD 5/day team, USD 2/day per agent, 30-day expiry), separate
+    database, dedicated mailbox settings (disabled), external sending off in phase 1.
+  - **Controls:** named-user provisioning, emergency stop, daily monitoring and human review routine.
+  - **Gates:** 11 entry criteria, stop rules, exit criteria, and the remaining external inputs (§2a).
+- **Technical rehearsal (complete):** the Stage 13 isolated stack plus this stage's real-backend browser tests on the
+  production build.
+- **Live pilot:** **pending**, not activated. No Outlook connection, no tokens spent, no external mail, no ERP.
+
+## 11. Final production-readiness matrix
+
+| Area | Technical readiness | Operational / business readiness |
+|---|---|---|
+| AG-02 functionality | **READY FOR SUPERVISED PILOT** | business acceptance pending (pilot) |
+| AG-04 functionality | **READY FOR SUPERVISED PILOT** (SQ-0 holds non-standard quotes) | Q-1…Q-15 **BLOCKED**; acceptance pending |
+| LangChain and LiteLLM | **READY** | budget amounts **BLOCKED** (Finance) |
+| Security and authentication | **READY** (local accounts) | SSO / IdP **BLOCKED** (DP-04) |
+| Authorisation and approval controls | **READY** | named approvers **BLOCKED** |
+| SQ-0 supplier-quotation safeguards | **READY** | commercial rules **BLOCKED** |
+| Deployment readiness | **READY FOR SUPERVISED PILOT** (configuration and procedures rehearsed) | hosting **BLOCKED** (OQ-27) |
+| Database backup and restoration | **READY** (procedure verified) | schedule and retention **NOT READY** / **BLOCKED** (OQ-28) |
+| Monitoring and recovery | **READY** (signals, alerts, drills) | alert routing **NOT READY** (on-call recipient **BLOCKED**) |
+| Automated acceptance | **READY** (complete, 0 failures) | n/a |
+| Technical pilot rehearsal | **READY** (complete) | n/a |
+| Supervised live pilot | prepared | **BLOCKED** (written authorisation + inputs §13) |
+| Business acceptance | n/a | **NOT READY** (manual UAT waived, not passed; 25 cases open) |
+| Production infrastructure | n/a | **BLOCKED** (hosting, TLS, DB tier, secret store) |
+| ERP and master-data integration | fixture only, labelled | **BLOCKED** (DP-02/OQ-03/OQ-08; master-data source R-18) |
+
+The detailed row-level matrix (R-1a…R-21) is in `production-readiness-plan.md` §1.
+
+## 12. Known limitations and outstanding risks
+
+1. **Gateway spend log.** It can miss entries written just before a gateway restart. The app ledger is complete;
+   reconcile after restarts.
+2. **Zod 3 advisory.** Not attacker-reachable. Dev-only vitest advisories are never shipped. Upgrade at the next
+   dependency cycle.
+3. **Migration downgrades can drop data** (0017 drops attribution ids). Rollback is restore-based, and the CLI refuses
+   without explicit confirmation.
+4. **Rate limits are per process.** With several instances, each enforces its own; the gateway limits are the hard ceiling.
+5. **Sessions.** No SSO and no idle timeout. The 12 h absolute limit meets OWASP ASVS L2.
+6. **Transport security.** TLS and database TLS are not provisioned (hosting). HSTS and Secure cookies take effect only
+   behind TLS.
+7. **Model behaviour on real data is unvalidated.** Rehearsals used the mock upstream; real extraction quality and latency
+   are validated only by the small authorised live runs (C2, C2-R1, C13) and must be watched in the pilot.
+8. **Simulated integrations.** The ERP and the peer agents AG-03/05/08 are simulated. A live profile must accept them
+   explicitly.
+9. **Lockout response.** After 5 failures, the 423 response confirms that an account exists. Accepted for usability; the
+   owner may change it.
+
+## 13. Remaining business decisions and external dependencies
+
+| Item | Owner |
+|---|---|
+| Hosting platform, region, budget, domain/TLS (OQ-27) | Management, IT |
+| RPO/RTO and retention (OQ-28) | Management, IT |
+| Identity provider / SSO or local accounts (DP-04); named users and approvers | IT, Sales Head, Purchase Manager, Finance |
+| Alert recipients / on-call | Management, IT |
+| Pilot authorisation, scope, duration, exit criteria | Project owner |
+| Pilot mailbox, registration and owner consent; send window (OQ-17); phase-2 send authorisation and recipients | IT, Operations, mailbox owner |
+| Model key budgets and app cap amounts | Finance |
+| Production master-data source (R-18) | Master-data owner |
+| Supplier-quotation rules Q-1…Q-15 (incl. Q-14), v3 | Finance Head, Purchase Manager |
+| ERP integration (DP-02/OQ-03/OQ-08); real AG-03/05/08 | IT, Finance, programme |
+| Acceptance of the 25 deferred cases (in the pilot) | Owner, business users |
+
+## 14. Repository branches and final commit IDs
+
+All commits are local: nothing is pushed or merged.
+
+| Repository | Branch chain | Final commit |
+|---|---|---|
+| agent-backend | `master` `a8e4025` → `feat/acceptance-readiness` (`3de5e3c`, `e0d8c6e`, `31223b8`) → `feat/production-hardening` (`9fcadb5`, `a8240c1`, plus the Stage 14–16 commit that adds this report) | see `git log -1 feat/production-hardening` |
+| agent-frontend | `master` `cf8b6c9` → `feat/acceptance-readiness` (`c38ef7e`, `5c637eb`) → `feat/production-hardening` (`44bf709`) | `44bf709` |
+| litellm-gateway | `master` | `23407e3` (unchanged) |
+| gcp-infra | `master` | unchanged |
+
+## 15. Application startup instructions (development, safe defaults)
+
+```bash
+# agent-backend (PostgreSQL running; .env with DATABASE_URL etc.; LLM_MODE=mock, MAIL_MODE=simulator)
+.venv/Scripts/python -m app.migrate                    # schema to head (0017)
+.venv/Scripts/python -m app.core.config check          # profile accepted?
+.venv/Scripts/python -X utf8 -m uvicorn app.main:app --port 8000
+# agent-frontend
+npm run dev                                            # console on :5173, proxies /api to :8000 (npm run dev:mock = no backend)
+# optional gateway (only for LLM_MODE=gateway): ../litellm-gateway/run-local.sh, then ./provision-keys.sh
+```
+
+Tests:
+- backend: `python -m pytest -q` (the `_test` DB);
+- gateway harness: `tests/gateway` against `docker-compose.test.yml`;
+- console: `npm run check` and `npm run test:e2e -- --project=mock`.
+
+## 16. Deployment and rollback instructions
+
+- **Deployment.** `docs/operations/deployment-runbook.md`:
+  - component order: database → gateway (+ key provisioning) → migrate job → API → console;
+  - the configuration check before every start;
+  - health and readiness checks;
+  - the gateway stop rule;
+  - `--no-deps` for single-service operations.
+  - The rehearsal recipe is `deploy/stack/` (`smoke.py env | check | flow | settle`).
+- **Users.** `scripts/manage_users.py`.
+- **Backups.** `scripts/db_backup.py` (backup-and-restore.md).
+- **Rollback:**
+  - **Application:** previous image tags with `--no-deps --no-build` (rehearsed 9 s).
+  - **Schema change:** restore the pre-migration backup. Never downgrade without a backup; the CLI requires
+    `--confirm-data-loss`.
+  - **Model runtime:** `LLM_RUNTIME=sdk`.
+  - **Source of this stage:** `git switch feat/acceptance-readiness`. There is no migration to undo.
+
+## 17. Minimum remaining owner actions before production
+
+1. Choose and provision hosting (with TLS, a secret store and a DB tier with PITR); set RPO/RTO and retention.
+2. Decide identity (SSO or local accounts) and name the users, approvers and alert recipients.
+3. Approve the supervised pilot. Supply the pilot mailbox and consent, and the budget amounts; then run the pilot, record
+   the 25 deferred cases, and meet the exit criteria.
+4. Decide the production master-data source and the ERP integration (or explicitly accept the fixture ERP for a limited
+   scope).
+5. Decide the supplier-quotation rules Q-1…Q-15, or keep the SQ-0 hold-for-review behaviour.
+6. Give a written go/no-go based on the pilot report.
+
+## 18. Final readiness verdict
+
+- **Technical implementation:** complete.
+- **Technical testing:** complete.
+- **Technical pilot rehearsal:** complete.
+- **Supervised live pilot:** pending (prepared; awaits written authorisation and external inputs).
+- **Business acceptance:** pending (manual UAT waived, not passed).
+- **Production readiness:** **not achieved**. The application is technically ready for a supervised pilot, and is not
+  ready for production until the §17 owner actions and the pilot are completed.

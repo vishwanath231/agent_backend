@@ -432,3 +432,14 @@ def test_user_provisioning_and_leaver_procedure(client, login, monkeypatch, caps
         assert acts[:2] == ["user.created", "auth.login"] and {"user.roles_changed", "user.password_reset", "user.deactivated"} <= set(acts)
         assert all(r.actor == "cli:IT: test operator" and r.actor_type == "system" for r in rows if r.action.startswith("user."))
         assert generated not in json.dumps([r.details for r in rows])
+
+
+def test_migration_downgrade_refuses_without_explicit_data_loss_confirmation(monkeypatch, capsys):
+    """Destructive downgrades are never run by accident: rollback is restore-based (backup-and-restore.md §4)."""
+    from app import migrate
+
+    called = []
+    monkeypatch.setattr(migrate.command, "downgrade", lambda cfg, rev: called.append(rev))
+    assert migrate.main(["downgrade", "0016_sla_tracking"]) == 3 and called == []
+    assert "restore the backup" in capsys.readouterr().err
+    assert migrate.main(["downgrade", "0016_sla_tracking", "--confirm-data-loss"]) == 0 and called == ["0016_sla_tracking"]

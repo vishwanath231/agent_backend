@@ -2,6 +2,18 @@
 
 Only results that were actually executed are recorded here.
 
+## Stages 14-16 closure checks: 05-Dec-2026
+Report: `final-project-report.md`.
+```
+playwright live (production build: vite preview of dist/, latest backend on the isolated _test DB, API :8011): 2/2 passed
+  (Chapter 13 live journey; SQ-0 evidence-based review in the browser)
+config fail-safe CLI: production with nothing set, production without agent keys / Outlook secret, pilot sending without
+  authorisation or allowlist -> REFUSED (exit 1) in all three
+migration downgrade guard: refused without --confirm-data-loss; targeted tests 24/24 (test_production_hardening subset)
+full suites not re-run: the only code change is the downgrade branch of the migrate CLI (no other caller)
+0 tokens; no mailbox; no external send; :8000 API and development database untouched
+```
+
 ## Stage 13 production hardening: 05-Dec-2026
 Report: `production-hardening-report.md`; matrix: `production-readiness-plan.md`. Branch `feat/production-hardening`.
 ```

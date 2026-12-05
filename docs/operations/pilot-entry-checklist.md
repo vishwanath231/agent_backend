@@ -39,6 +39,27 @@ is treated as passed until a named person records the result during the pilot.
 | E-10 | Supplier-quotation rules Q-1…Q-15 stay blocked: quotes with unresolved SQ-0 reasons are never ranked (SQ0/2); reviewers know the "Resolve with evidence" panel | Purchase Manager | Control in place; business rules **open** |
 | E-11 | Phase 2 only: written authorisation reference for external sending, the named recipient allowlist, and send window OQ-17 | Project owner, Operations | **Open** (not needed for phase 1) |
 
+## 2a. Remaining external inputs (final, 05-Dec-2026)
+
+Everything technical for the pilot is prepared and rehearsed. The pilot can start only when the owner supplies the
+inputs below. None of them has been invented or assumed here.
+
+| Input | Needed for | Status |
+|---|---|---|
+| Hosting environment for the pilot: host, TLS certificate and domain, secret store | E-2, E-3 | **Blocked** (OQ-27) |
+| Pilot mailbox, its Entra ID registration and the mailbox owner's written consent | E-6 | **Blocked** |
+| Named users and approvers per role, and delegation rules | E-5 | **Blocked** |
+| Restricted model keys and budget amounts (values proposed in `pilot.gateway.env.example` and `pilot.env.example`) | E-7 | **Blocked** (Finance) |
+| Alert recipients / on-call for exit code 2 of the ops check | E-8 | **Blocked** |
+| Recovery and retention requirements (RPO/RTO, backup retention) | backup schedule | **Blocked** (OQ-28) |
+| Master-data source for the pilot database (items, customers, suppliers, prices); the demo seed is refused | pilot data | **Blocked** (R-18) |
+| ERP integration decision (the pilot runs on the fixture adapter, accepted explicitly) | — | **Blocked** (DP-02 / OQ-03 / OQ-08) |
+| Written pilot authorisation (E-1) and, for phase 2, the external-send authorisation, recipients and send window | activation | **Blocked** |
+
+Technical pilot-rehearsal evidence, which replaces nothing a real pilot must show:
+- the Stage 13 isolated rehearsal (production-hardening-report.md §6–§7);
+- the real-backend browser tests against the production build (final-project-report.md §8).
+
 ## 3. Pilot validation checklist: the acceptance cases moved here (NOT passed)
 
 The automated evidence is in `uat/AG02-AG04_Automated_Acceptance_Report.xlsx`. A named reviewer records each result during

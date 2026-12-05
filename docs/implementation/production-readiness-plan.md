@@ -1,6 +1,7 @@
 # Production-readiness assessment and deployment plan (PROPOSED, nothing deployed)
 
-Revised 05-Dec-2026 after **Stage 13, technical production hardening**. The report is
+Revised 05-Dec-2026 after **Stage 13, technical production hardening**. The final consolidated assessment for Stages 14–16
+is `final-project-report.md` §11; the rows below remain the detailed matrix. The report is
 `production-hardening-report.md`; the first version of this plan, dated 05-Dec-2026, preceded Stage 13.
 
 **Verdict: NOT production-ready.**

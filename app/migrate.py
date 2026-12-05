@@ -1,4 +1,4 @@
-"""Database migrations: `python -m app.migrate [upgrade|current|heads|check|downgrade <rev>]`.
+"""Database migrations: `python -m app.migrate [upgrade|current|heads|check|downgrade <rev> --confirm-data-loss]`.
 
 * Uses MIGRATION_DATABASE_URL (schema owner) - falls back to DATABASE_URL only for single-role development setups.
 * `upgrade` takes a PostgreSQL advisory lock first, so two containers starting together never migrate concurrently.
@@ -102,6 +102,14 @@ def main(argv: list[str] | None = None) -> int:
     elif cmd == "check":
         command.check(cfg)
     elif cmd == "downgrade" and len(argv) > 1:
+        # Downgrades can drop columns and tables with their data (0017 drops every model-call attribution id). Rollback
+        # of a data-bearing revision is a restore of the pre-migration backup (docs/operations/backup-and-restore.md §4).
+        if "--confirm-data-loss" not in argv[2:]:
+            print(f"refused: `downgrade {argv[1]}` may DROP columns or tables and their data, and it cannot be undone.\n"
+                  "Preferred rollback: restore the backup taken before the migration (docs/operations/backup-and-restore.md).\n"
+                  "Only after a fresh backup and a review of each revision's downgrade() step, add --confirm-data-loss.",
+                  file=sys.stderr)
+            return 3
         command.downgrade(cfg, argv[1])  # explicit target required; never implied
     else:
         print(__doc__)

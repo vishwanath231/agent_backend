@@ -47,4 +47,4 @@ audit rows fails it.
 - Monthly restore drill into a scratch database, with `verify_database.py` and a row-count comparison.
 - Retention: the audit log is never purged by the application (`j_retention` removes only expired sessions and
   idempotency keys). Any archival of old audit rows is a DBA procedure that preserves the hash chain.
-- Before any `python -m app.migrate downgrade`, take a backup. Downgrades of the baseline revisions drop tables.
+- Before any `python -m app.migrate downgrade <rev> --confirm-data-loss` (refused without the flag), take a backup. Downgrades of the baseline revisions drop tables; 0017 drops the attribution ids. Prefer restoring the pre-migration backup.

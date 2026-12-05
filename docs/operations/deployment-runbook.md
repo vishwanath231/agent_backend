@@ -17,6 +17,12 @@ model upstream. Results are in `docs/implementation/production-hardening-report.
 
 Start order: 1 → 2 (then key provisioning) → 3 → 4 (→ 4b) → 5. Stop in the reverse order.
 
+**Gateway stop rule (cost records).** LiteLLM writes its spend log in batches (about every 12 s in the rehearsal log) and
+does not flush on restart. Stop or pause the API and any worker process first, so no new model call starts. Wait at least
+30 s before stopping, restarting or recreating the gateway. After any gateway restart, run the reconciliation
+(monitoring-and-alerts.md §2). The app's `agent_runs` ledger is complete in every case; only the gateway's own log can
+miss entries (4 of 34 in the rehearsal, when the gateway was recreated a few seconds after the calls).
+
 ## 2. Configuration validation (before every start)
 
 ```bash
@@ -37,7 +43,8 @@ refuses a database role that is not least-privilege.
 5. **Verify.** `python scripts/verify_database.py` (16 checks: revision, schemas, types, constraints, triggers,
    least-privilege grants, audit chain).
 
-Every revision has a downgrade. A downgrade runs only with an explicit target (`python -m app.migrate downgrade <rev>`),
+Every revision has a downgrade. A downgrade runs only with an explicit target and an explicit confirmation
+(`python -m app.migrate downgrade <rev> --confirm-data-loss`; without it the command refuses),
 only after a backup, and only on a database whose data loss for that revision has been reviewed. Baseline downgrades drop
 tables.
 
@@ -113,8 +120,9 @@ and execution keys make a retried external write a no-op. Give the container at 
 3. **With a schema change.**
    - Stop the API.
    - Restore the backup taken before the migration (backup-and-restore.md). This is the default for any revision that
-     carries data. `python -m app.migrate downgrade <previous head>` is only for revisions whose downgrade loses nothing
-     needed: the rehearsed `0017` downgrade dropped all model-call attribution ids.
+     carries data. `python -m app.migrate downgrade <previous head> --confirm-data-loss` is only for revisions whose downgrade loses
+     nothing needed: the rehearsed `0017` downgrade dropped all model-call attribution ids. **Never downgrade a production
+     database without a fresh backup.** Without `--confirm-data-loss` the command refuses and points to the restore procedure.
    - Start the previous image. It refuses to start until the schema equals its own head, so a half rollback cannot serve.
 4. **Model runtime only.** `LLM_RUNTIME=sdk` and restart (ADR-023 rollback).
 5. **Configuration only.** Restore the previous profile values and restart. The configuration check runs at start-up.

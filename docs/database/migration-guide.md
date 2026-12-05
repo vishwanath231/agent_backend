@@ -33,7 +33,7 @@ python -m app.migrate current
 python -m app.migrate heads
 python -m app.migrate history
 python -m app.migrate check           # fails if the models and the migrations differ
-python -m app.migrate downgrade <rev> # explicit target only; never run against production without a backup
+python -m app.migrate downgrade <rev> --confirm-data-loss  # refused without the flag; may drop data: backup first, restore is the preferred rollback
 alembic revision --autogenerate -m "..."   # new revision (uses migrations/env.py: include_schemas, compare_type)
 ```
 
