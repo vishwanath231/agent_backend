@@ -122,6 +122,22 @@ PERMISSIONS: dict[str, set[str]] = {
     "policies.margin_view": {"sales_head", "finance", "management", "auditor"},
     "audit.read": {"auditor", "platform_admin", "management", "finance"},  # P-04 §8: Management, Finance and IT
     "mail.simulate": {"platform_admin", "agent_operator", "sales_exec", "sales_head", "purchase_exec", "purchase_manager"},
+    # Standalone master data maintenance (owner authorisation 05-Dec-2026, no ERP). Business owners only: administrators,
+    # operators and auditors read but never change master data (ADR-022). Role mapping = ASSUMPTION A-MD-1 (owner to
+    # confirm): customers/contacts Sales Head; credit, sales prices, FX and routing costs Finance; items Purchase Manager
+    # and Sales Head; suppliers, approved items, purchase price references and BOMs Purchase Manager; stock Stores and
+    # Purchase Manager. Reading uses the existing permissions of the data (sales.read, procurement.read, customer.ar_view,
+    # sales.cost_view).
+    "masterdata.customer_write": {"sales_head"},
+    "masterdata.credit_write": {"finance"},
+    "masterdata.item_write": {"purchase_manager", "sales_head"},
+    "masterdata.supplier_write": {"purchase_manager"},
+    "masterdata.inventory_write": {"stores", "purchase_manager"},
+    "masterdata.price_write": {"finance"},
+    "masterdata.purchase_price_write": {"purchase_manager"},
+    "masterdata.fx_write": {"finance"},
+    "masterdata.bom_write": {"purchase_manager"},
+    "masterdata.routing_write": {"finance"},
 }
 
 

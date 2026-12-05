@@ -1,10 +1,11 @@
-"""Master / reference data served through development (fixture) ERP adapters and peer stubs."""
+"""Master / reference data. Development/test: Chapter 13 fixtures (data_mode=simulated). Pilot/production: maintained in
+the application (Master Data, `app/platform/mdm.py`; data_mode=live, source_system=standalone). ERP is not applicable."""
 from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
 
-from sqlalchemy import Boolean, CheckConstraint, Date, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, Date, ForeignKey, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
@@ -42,6 +43,7 @@ class StockBalance(Base, Audited, Projection):
     reserved: Mapped[Decimal] = mapped_column(default=Decimal("0"))
     blocked: Mapped[Decimal] = mapped_column(default=Decimal("0"))
     rejected: Mapped[Decimal] = mapped_column(default=Decimal("0"))
+    active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
     __table_args__ = (
         UniqueConstraint("item_id", "plant"),
         CheckConstraint("on_hand >= 0 AND reserved >= 0 AND blocked >= 0 AND rejected >= 0", name="qty_non_negative"),
@@ -56,6 +58,7 @@ class BomLine(Base, Audited, Projection):
     component_item_id: Mapped[str] = mapped_column(ForeignKey("master_data.items.id"), index=True)
     usage_per_unit: Mapped[Decimal] = mapped_column()
     scrap_pct: Mapped[Decimal] = mapped_column(default=Decimal("0"))
+    active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
     __table_args__ = (
         CheckConstraint("usage_per_unit > 0", name="usage_positive"),
         CheckConstraint("scrap_pct >= 0 AND scrap_pct < 100", name="scrap_pct_range"),
@@ -75,6 +78,7 @@ class Routing(Base, Audited, Projection):
     labour_cost_per_unit: Mapped[Decimal] = mapped_column()
     overhead_per_unit: Mapped[Decimal] = mapped_column()
     material_cost_basis_qty: Mapped[Decimal | None] = mapped_column()  # e.g. 0.84 kg incl. process loss
+    active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
     __table_args__ = (
         CheckConstraint("capacity_per_day > 0", name="capacity_positive"),
         CheckConstraint("machine_cost_per_unit >= 0 AND labour_cost_per_unit >= 0 AND overhead_per_unit >= 0",
@@ -92,6 +96,7 @@ class PriceListEntry(Base, Audited, Projection):
     currency: Mapped[str] = mapped_column(String(3), default="INR")
     valid_from: Mapped[date] = mapped_column(Date)
     valid_to: Mapped[date | None] = mapped_column(Date)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
     __table_args__ = (
         CheckConstraint("unit_price >= 0", name="unit_price_non_negative"),
         CheckConstraint("currency ~ '^[A-Z]{3}$'", name="currency_iso"),
@@ -107,6 +112,7 @@ class FxRate(Base, Audited, Projection):
     rate_to_inr: Mapped[Decimal] = mapped_column()
     rate_date: Mapped[date] = mapped_column(Date)
     source: Mapped[str] = mapped_column(String(60))
+    active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
     __table_args__ = (
         UniqueConstraint("currency", "rate_date"),
         CheckConstraint("rate_to_inr > 0", name="rate_positive"),

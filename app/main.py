@@ -76,6 +76,15 @@ def check_environment() -> None:
             problems = ops.db_role_problems(c)
         if problems:
             raise RuntimeError("database role refused for a live profile: " + "; ".join(problems))
+        from app.db import SessionLocal
+        from app.platform import masterdata
+
+        with SessionLocal() as db:
+            synthetic = masterdata.simulated_counts(db)
+        if synthetic:
+            raise RuntimeError("synthetic (fixture) master data present in a live profile: "
+                               + ", ".join(f"{k}={v}" for k, v in synthetic.items())
+                               + ". Production uses only application-maintained records (Master Data import); restore a clean database")
 
 
 @asynccontextmanager
@@ -179,10 +188,10 @@ def create_app() -> FastAPI:
                              "errors": [{"loc": e["loc"], "msg": e["msg"]} for e in exc.errors()], "trace_id": trace_id_var.get()},
                             status_code=422, media_type="application/problem+json")
 
-    from app.api import approvals, auth, llm, mail_connections, platform, procurement, sales, skills, usage
+    from app.api import approvals, auth, llm, mail_connections, master_data, platform, procurement, sales, skills, usage
 
     for r in (auth.router, sales.router, procurement.router, approvals.router, platform.router, skills.router, usage.router, llm.router,
-              mail_connections.router, mail_connections.callback_router):
+              mail_connections.router, mail_connections.callback_router, master_data.router):
         app.include_router(r)
 
     @app.get("/healthz")

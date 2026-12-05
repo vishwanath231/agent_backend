@@ -99,7 +99,29 @@ def snapshot(db: Session, *, gateway: bool = False) -> dict:
                   "last_detail": audit_job.last_detail if audit_job else None,
                   "last_age_s": _age_s(audit_job.last_run_at) if audit_job else None},
         "gateway": _gateway() if gateway else None,
+        "master_data": _master_data(db),
     }
+
+
+def _master_data(db: Session) -> dict | None:
+    """Standalone mode only: synthetic rows (must be none), stock counts and customer credit past their age limits."""
+    from app.models.master import StockBalance
+    from app.models.sales import Customer
+    from app.platform import masterdata as md
+
+    if not md.standalone():
+        return None
+    lim = md.limits(db)
+    t = now()
+    stock_cut = t - timedelta(days=int(lim["stock_max_age_days"]))
+    credit_cut = t - timedelta(days=int(lim["credit_max_age_days"]))
+    return {"synthetic_rows": md.simulated_counts(db),
+            "stale_stock_counts": db.execute(select(func.count(StockBalance.id)).where(
+                StockBalance.active.is_(True), StockBalance.data_mode == md.LIVE, StockBalance.as_of < stock_cut)).scalar(),
+            "credit_unverified": db.execute(select(func.count(Customer.id)).where(
+                Customer.active.is_(True), Customer.data_mode == md.LIVE,
+                or_(Customer.credit_verified_at.is_(None), Customer.credit_verified_at < credit_cut))).scalar(),
+            "limits": lim}
 
 
 def _gateway() -> dict:
@@ -167,6 +189,16 @@ def evaluate(snap: dict, thresholds: dict[str, float] | None = None) -> list[dic
     if gw and gw.get("mode") == "gateway" and gw.get("status") != "ok":
         add("critical", "GATEWAY_DOWN", f"the LiteLLM gateway is {gw.get('status')} (db={gw.get('db')}, error={gw.get('error')}): "
             "every model call fails and tasks wait in retry; no other route is used")
+    mdm_ = snap.get("master_data")
+    if mdm_:
+        if mdm_["synthetic_rows"]:
+            add("critical", "SYNTHETIC_MASTER_DATA", f"synthetic (fixture) master data in a standalone database: {mdm_['synthetic_rows']}")
+        if mdm_["stale_stock_counts"]:
+            add("warning", "STOCK_COUNTS_STALE", f"{mdm_['stale_stock_counts']} stock record(s) counted more than "
+                f"{mdm_['limits']['stock_max_age_days']} days ago: availability for them is reported as unavailable")
+        if mdm_["credit_unverified"]:
+            add("warning", "CREDIT_UNVERIFIED", f"{mdm_['credit_unverified']} active customer(s) without Finance credit verification in "
+                f"{mdm_['limits']['credit_max_age_days']} days: their quotations cannot get send approval")
     au = snap["audit"]
     if au["last_status"] == "error" or (au["last_detail"] or "").startswith("BROKEN"):
         add("critical", "AUDIT_CHAIN_BROKEN", f"audit chain verification failed: {au['last_detail']}")

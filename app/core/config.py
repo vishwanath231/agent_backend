@@ -71,6 +71,9 @@ class Settings(BaseSettings):
     # pilot/production: the ERP adapter is a fixture and peer agents AG-03/05/08 are simulated stubs. Start-up is refused
     # until this is set to true, so a live profile can never run on simulated integrations by accident.
     allow_simulated_integrations: bool = False
+    # Standalone master data mode (app/platform/masterdata.py): only active, application-maintained records drive the
+    # agents; missing or stale data is reported as unavailable. Always on in pilot/production; true here = rehearse it.
+    master_data_standalone: bool = False
 
     # LLM access (docs/architecture/llm-gateway.md). Two modes, chosen explicitly:
     #   mock    = deterministic fixture extractors, no network, no key (development, tests, demos)

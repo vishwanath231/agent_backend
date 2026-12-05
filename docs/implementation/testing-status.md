@@ -2,6 +2,24 @@
 
 Only results that were actually executed are recorded here.
 
+## Standalone Master Data + production deployment preparation: 05-Dec-2026
+Report: `final-project-report.md` §1a, §8a. Branch `feat/master-data`.
+```
+backend full (langchain, _test DB at 0018): 462 passed / 75 skipped / 0 failed (31 min)
+  new: tests/test_master_data.py 10 (RBAC, create/validate/duplicates/edit/status/audit, referential rules, import
+  preview/confirm/all-or-nothing/updates/column mapping, templates/export/formula injection, audit masking, standalone
+  guards: no invented stock/dates/prices/FX/credit, live-profile refusal of synthetic data and demo seed, AG-02/AG-04
+  workflow on application-maintained data only after deleting every fixture row); downgrade guard test
+alembic check (test DB at 0018): no drift; ruff clean; skills check 18/0
+gateway harness (langchain): 48 passed / 2 skipped; SDK full suite not repeated (no runtime change)
+frontend: vitest all pass (+3), lint + typecheck clean, build OK, verify:dist OK;
+  playwright mock 112 passed / 1 failed (sidebar count expectation; updated) / 15 skipped; navigation spec re-run 32/32;
+  a11y PROPOSED-MDM /master-data/customers: 0 violations
+playwright live on the production build + latest backend (isolated _test DB): 2/2; master data via the console OK
+gcp-infra: terraform fmt + validate OK (init -backend=false; nothing planned or applied)
+development database NOT migrated (still 0017); :8000 API untouched; 0 tokens
+```
+
 ## Stages 14-16 closure checks: 05-Dec-2026
 Report: `final-project-report.md`.
 ```

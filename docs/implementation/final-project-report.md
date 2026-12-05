@@ -8,7 +8,7 @@ earlier reports, which remain the detailed evidence. Those reports are listed in
 
 | Dimension | Status |
 |---|---|
-| **Technical implementation** | **Complete** for the approved scope: AG-02, AG-04, the platform, the console, the LiteLLM gateway, production hardening |
+| **Technical implementation** | **Complete** for the approved scope: AG-02, AG-04, the platform, the console, the LiteLLM gateway, production hardening, standalone Master Data (no ERP) |
 | **Technical testing** | **Complete**: backend 451 tests on each model runtime (0 failed) plus 1 targeted test added in Stage 14–16, gateway harness 48 on both, console 109 unit and 112 browser (mock), 2 real-backend browser tests against the production build, automated acceptance of the 115 UAT cases |
 | **Pilot rehearsal (technical)** | **Complete**: isolated full-stack rehearsal with restart, kill, outage, backup/restore, rollback and production-profile checks |
 | **Supervised live pilot** | **Pending**: prepared, not activated. It needs the owner's written authorisation and the external inputs in §13 |
@@ -16,6 +16,68 @@ earlier reports, which remain the detailed evidence. Those reports are listed in
 | **Production readiness** | **Not achieved**: blocked by owner decisions (hosting, identity, recovery targets, approvers, budgets, mailbox) and external dependencies (an independent business-data source, peer agents, quotation rules Q-1…Q-15). ERP integration is not required (owner decision 05-Dec-2026) |
 
 **Final verdict:** technically ready for a supervised pilot once its prerequisites are supplied. Not ready for production.
+
+## 1a. Standalone Master Data and production deployment preparation (05-Dec-2026, latest stage)
+
+1. **Master-data functionality.**
+   - 12 maintained types (§4): customers, customer contacts, customer credit (Finance, update and verification only),
+     items, suppliers, approved supplier items, purchase price references, stock, sales price list, FX rates, BOMs,
+     routings.
+   - Each type has list/search/filter, detail and history, create, edit, active/inactive status, CSV/XLSX export, XLSX/CSV
+     templates, validation, duplicate detection, referential checks, and a previewed, confirmed, all-or-nothing import.
+   - Console: a new **Master data** sidebar section, one screen generated from the API's descriptors.
+2. **Reused.**
+   - Tables: `customers`, `customer_contacts`, `items`, `suppliers`, `supplier_items`, `purchase_history`,
+     `stock_balances`, `price_list`, `fx_rates`, `bom_lines`, `routings`. Their `Projection` provenance columns
+     (`data_mode`, `source_system`, `as_of`) mark maintained records as `live` / `standalone`.
+   - Services and platform: existing RBAC, CSRF, `If-Match`, the audit hash chain, artifacts (import source files) and
+     policies (`master_data` freshness limits). The agents' simulated stubs now read maintained data in standalone mode.
+   - Console components: `DataTable`, `Panel`, `SideMenu`, `Sheet`, `Dialog` and the form primitives.
+3. **Templates.** `deploy/master-data-templates/` holds 12 XLSX files, each with a `Template` sheet and a `Fields` rules
+   sheet, plus the import order. They are also downloadable per type.
+4. **Production business-data source.**
+   - Application-maintained, verified records only (`data_mode=live`, active). Pilot/production refuse to start while
+     synthetic master data exists, and the demo seed is refused in every live profile.
+   - Simulated interfaces stay for development and testing only.
+5. **Still unsupported (by scope, not built):**
+   - capacity or production scheduling: production dates are always confirmed by a person;
+   - warehouse transactions: stock is a maintained count snapshot;
+   - a receivables ledger: credit is a Finance-maintained status;
+   - ERP synchronisation.
+
+   None is needed for the current AG-02/AG-04 workflows, which report "unavailable" and hand the decision to a person.
+6. **Security and audit.**
+   - New `masterdata.*_write` permissions for business owners only (role mapping A-MD-1, owner to confirm).
+   - Reading follows existing data permissions; administrators, operators and auditors never write.
+   - Every change and import is audited with user and source. Sensitive values are masked in audit views.
+   - Import source files are restricted to maintainers. There is no delete endpoint, and CSRF and `If-Match` apply.
+7. **Business workflows verified on maintained data only.** `tests/test_master_data.py`:
+   - The synthetic fixtures are exported, **deleted**, then re-imported through the module by the authorised roles.
+   - Enquiry → quotation: availability and price from maintained data; no invented delivery date.
+   - Shortage → requisition (MOQ/lot) → RFQ to approved maintained suppliers.
+   - Three supplier quotations → comparison under SQ-0.
+   - Selection → PO preparation, with the audit chain intact.
+   - Missing or stale data safeguards are covered by separate tests.
+8. **Regression and build.** See §8a.
+9. **Deployment preparation.** `docs/operations/production-deployment.md`, and `gcp-infra` branch
+   `feat/production-readiness`:
+   - production values template: dedicated DB with PITR and deletion protection, always-on CPU, restricted budgets;
+   - demo password never mounted in live profiles (a defect that would have stopped a production release);
+   - generated metrics token;
+   - explicit simulated-integrations acceptance;
+   - `terraform validate` passes.
+
+   Nothing was provisioned.
+10. **Migration.** `0018_master_data_status` adds `active` to 10 tables, plus `credit_verified_at/by` on customers.
+    - Verified upgrade, plus `alembic check` with no drift, on the isolated test database.
+    - **The development database was not migrated.** It must be migrated before the API runs this branch.
+11. **Commits.** See §14.
+12. **Rollback.**
+    - Source: `git switch feat/production-hardening` (the previous closure).
+    - Database: restore the pre-migration backup. Or run `python -m app.migrate downgrade 0017_agent_run_step_id
+      --confirm-data-loss`, which loses only the new status and credit-verification values.
+13. **Remaining production inputs.** See §13 and §17. The business must load its verified master data.
+14. **Verdict.** See §18.
 
 ## 2. Completed project stages
 
@@ -58,26 +120,29 @@ Browser ─HTTPS─▶ agent-frontend (nginx, React build) ──/api──▶ a
 | **AG-04 Procurement & Supplier** | Shortage → requirement → requisition → RFQ (approval-gated); supplier-quotation extraction (e-mail, PDF, Excel) under the SQ-0 guard; comparison and recommendation only for clean quotes; supplier selection and PO approvals; PO issue (an internal record; the `SIM-ERP-…` reference is a simulated placeholder, no ERP needed); confirmations, ETA and delay workflow WF-04; supplier follow-ups and performance |
 | **Cross-agent** | Chapter 13 scenario XWF-01 end to end; peer agents simulated and labelled |
 
-### Standalone operation and business data (scope correction, owner decision 05-Dec-2026)
+### Standalone operation and business data (owner decisions 05-Dec-2026: no ERP; Master Data module authorised)
 
-ERP integration is **not required**. AG-02 and AG-04 run as standalone applications with no live ERP connection. The
-simulated interfaces stay for development and testing:
-- the fixture ERP reference written on issued POs (`SIM-ERP-…`);
-- the simulated peer agents AG-03 (inventory), AG-05 (production) and AG-08 (finance), with their fixture data.
+ERP integration is **not applicable**: AG-02 and AG-04 run standalone on business data maintained in this application. The
+**Master Data** module (`docs/operations/master-data.md`) maintains every master record the workflows use:
+- customers, contacts and Finance-controlled credit;
+- items;
+- suppliers, approved supplier items and purchase price references;
+- stock;
+- the sales price list and FX rates;
+- BOMs and routings.
 
-Existing capabilities for business data. No new functionality was added for this correction.
+It reuses the existing tables (migration `0018` adds only status and credit-verification columns) and provides:
+- list/search/filter, detail with audit history, create, edit and activate/deactivate (no delete);
+- CSV/XLSX export, import templates, and a previewed, explicitly confirmed, all-or-nothing import with duplicate and
+  referential checks.
 
-| Data | What the application has today | Production status |
-|---|---|---|
-| Customers, contacts | read-only list and detail (`GET /api/v1/sales/customers`, `/customers/{id}`); customer matching on enquiries; finance credit override (`POST /customers/{id}/credit-override`) | **no create/edit/import**; rows exist only from the fixture seed (`data_mode=simulated`), which pilot/production refuse |
-| Materials / items | read-only (`GET /api/v1/items`, `/procurement/items`) | **no create/edit/import**; fixture only |
-| Suppliers, supplier items | read-only list and detail (`GET /api/v1/procurement/suppliers`, `/suppliers/{id}`); choosing suppliers for an RFQ; supplier performance computed from POs (JOB-11) | **no create/edit/import** of the supplier master; fixture only |
-| Inventory (stock balances), BOMs, routings | read only by the simulated AG-03/AG-05 stubs for feasibility and shortages | **no maintenance and no live source**; simulated |
-| Pricing (price list), FX rates, purchase history | price list read by the simulated stubs; FX rates and purchase history read by AG-04's comparison and reports; issued POs add history | **no maintenance or import** of price list or FX rates; fixture only |
+In pilot/production the agents use only active, application-maintained records:
+- missing or stale stock, FX, credit or cost basis gives an unavailable result for a person;
+- production dates are never calculated (there is no capacity schedule);
+- synthetic data is refused at start-up.
 
-None of this simulated inventory, pricing or master data is verified production business data. Running the agents on real
-business data needs an **independent business-data source and maintenance procedure**. That is an operational
-dependency of the business, not an ERP integration requirement (R-18 in `production-readiness-plan.md`).
+The simulated interfaces (fixture ERP reference, AG-03/05/08 stubs with their Chapter 13 data) stay for development and
+testing. Simulated data is never production business data.
 
 Out of scope by decision: AG-00, supplier quotation v3, multi-item RFQs, other departmental agents, live ERP (not applicable),
 Q-1…Q-15 commercial rules.
@@ -151,6 +216,23 @@ Workbook: `uat/AG02-AG04_Automated_Acceptance_Report.xlsx`.
 - **Migration rollback.** The restore-based procedure is retained. The CLI now refuses a destructive downgrade without
   explicit confirmation, and the runbooks warn against downgrades.
 
+## 8a. Master Data stage regression (05-Dec-2026)
+
+| Check | Result |
+|---|---|
+| Backend full suite, LangChain runtime (isolated `_test` DB at 0018) | **462 passed, 0 failed**, 75 skipped by design (31 min). That is 451 earlier, plus the downgrade guard, plus 10 master-data tests including the end-to-end standalone workflow |
+| `ruff`, skills check, `alembic check` (test DB at 0018) | clean / 18 skills, 0 errors / no drift |
+| Gateway harness (real LiteLLM, guardrails, mock upstream, 0 tokens) | **48 passed**, 2 skipped |
+| SDK-runtime full suite | **not repeated**: this stage changed no model-runtime code, and mock mode does not use the runtime (last run 451/0, Stage 13) |
+| Console Vitest / lint / typecheck / build / `verify:dist` | all pass (3 new master-data tests) / clean / clean / OK / no mock code |
+| Playwright mock (axe on 47 routes including Master data) | **112 passed**, 1 failed, 15 skipped. The failure was the sidebar item-count expectation (the new Master data item); after updating it, the navigation spec re-ran **32/32** |
+| Playwright live on the production build (`vite preview` of `dist/`) with the latest backend on the isolated DB | **2/2** (Chapter 13 journey, SQ-0 review). Master data through the same console: types listed by role, create 201 (`data_mode=live`), template download OK |
+| gcp-infra | `terraform fmt` + `validate` OK (local, no cloud call) |
+
+Run incidents (not product defects):
+- The previous session ended mid-run; both suites were re-run from the start.
+- Docker restarted the gateway harness containers; they were brought back up before the gateway step.
+
 ## 9. Deployment, monitoring and recovery readiness
 
 - **Deployment.** Reproducible images (Python 3.14 as tested, pinned dependencies and base digests). One-shot migrate job.
@@ -190,7 +272,7 @@ Workbook: `uat/AG02-AG04_Automated_Acceptance_Report.xlsx`.
 | Security and authentication | **READY** (local accounts) | SSO / IdP **BLOCKED** (DP-04) |
 | Authorisation and approval controls | **READY** | named approvers **BLOCKED** |
 | SQ-0 supplier-quotation safeguards | **READY** | commercial rules **BLOCKED** |
-| Deployment readiness | **READY FOR SUPERVISED PILOT** (configuration and procedures rehearsed) | hosting **BLOCKED** (OQ-27) |
+| Deployment readiness | **READY FOR SUPERVISED PILOT** (configuration and procedures rehearsed); production deployment **prepared** (gcp-infra production template, `terraform validate` OK, not applied) | hosting project, budget, domain **BLOCKED** (OQ-27) |
 | Database backup and restoration | **READY** (procedure verified) | schedule and retention **NOT READY** / **BLOCKED** (OQ-28) |
 | Monitoring and recovery | **READY** (signals, alerts, drills) | alert routing **NOT READY** (on-call recipient **BLOCKED**) |
 | Automated acceptance | **READY** (complete, 0 failures) | n/a |
@@ -199,7 +281,7 @@ Workbook: `uat/AG02-AG04_Automated_Acceptance_Report.xlsx`.
 | Business acceptance | n/a | **NOT READY** (manual UAT waived, not passed; 25 cases open) |
 | Production infrastructure | n/a | **BLOCKED** (hosting, TLS, DB tier, secret store) |
 | ERP integration | not required: standalone operation; simulated interfaces kept for development and testing | **NOT APPLICABLE** (owner decision 05-Dec-2026) |
-| Business master data (customer, material, supplier, inventory, pricing) | read-only views + simulated fixture data; no standalone maintenance or import (§4) | **BLOCKED**: independent business-data source and maintenance procedure (operational dependency R-18) |
+| Business master data (customer, material, supplier, inventory, pricing, credit, FX, BOM, routing) | **READY** (standalone Master Data module; standalone guard; §4) | **BLOCKED**: the business must load its verified data through the templates (owner input) |
 
 The detailed row-level matrix (R-1a…R-21) is in `production-readiness-plan.md` §1.
 
@@ -217,11 +299,19 @@ The detailed row-level matrix (R-1a…R-21) is in `production-readiness-plan.md`
    behind TLS.
 7. **Model behaviour on real data is unvalidated.** Rehearsals used the mock upstream; real extraction quality and latency
    are validated only by the small authorised live runs (C2, C2-R1, C13) and must be watched in the pilot.
-8. **Simulated interfaces and data.** The fixture ERP reference and the peer agents AG-03/05/08 are simulated. Their
-   inventory, pricing and master data are not production business data. A live profile must accept them
-   explicitly.
+8. **Simulated agents, maintained data.** AG-03/05/08 remain simulated agents. In pilot/production they compute only from
+   application-maintained master data, and synthetic fixture data is refused. A live profile must accept the simulated
+   agents explicitly.
+   - There is no capacity scheduling: production dates are always confirmed by a person.
+   - Stock is a maintained count snapshot, not warehouse transactions.
+   - Credit is a Finance-maintained status, not a receivables ledger.
+   - Freshness limits (policy `master_data`) are PROPOSED defaults.
 9. **Lockout response.** After 5 failures, the 423 response confirms that an account exists. Accepted for usability; the
    owner may change it.
+10. **Master data role mapping (A-MD-1)** is an assumption for the owner to confirm. Import is capped at 5 MB and
+    5,000 rows per file.
+11. **The development database is at 0018 only after you migrate it.** Until then, the API refuses to start on this
+    branch, so switch back to `feat/production-hardening` to keep running on 0017.
 
 ## 13. Remaining business decisions and external dependencies
 
@@ -234,7 +324,7 @@ The detailed row-level matrix (R-1a…R-21) is in `production-readiness-plan.md`
 | Pilot authorisation, scope, duration, exit criteria | Project owner |
 | Pilot mailbox, registration and owner consent; send window (OQ-17); phase-2 send authorisation and recipients | IT, Operations, mailbox owner |
 | Model key budgets and app cap amounts | Finance |
-| Independent business-data source and maintenance procedure for customer, material, supplier, inventory and pricing data (R-18; operational dependency, not ERP) | Master-data owner, Sales Head, Purchase Manager, Finance |
+| Verified business data loaded through the Master Data templates; confirmation of role mapping A-MD-1 and freshness limits (policy `master_data`) | Master-data owner, Sales Head, Purchase Manager, Finance, Stores |
 | Supplier-quotation rules Q-1…Q-15 (incl. Q-14), v3 | Finance Head, Purchase Manager |
 | Real AG-03/05/08 (or keep the simulated peers for a limited scope) | Programme |
 | Acceptance of the 25 deferred cases (in the pilot) | Owner, business users |
@@ -254,7 +344,7 @@ All commits are local: nothing is pushed or merged.
 
 ```bash
 # agent-backend (PostgreSQL running; .env with DATABASE_URL etc.; LLM_MODE=mock, MAIL_MODE=simulator)
-.venv/Scripts/python -m app.migrate                    # schema to head (0017)
+.venv/Scripts/python -m app.migrate                    # schema to head (0018; the development database is still at 0017 until you run this)
 .venv/Scripts/python -m app.core.config check          # profile accepted?
 .venv/Scripts/python -X utf8 -m uvicorn app.main:app --port 8000
 # agent-frontend
@@ -291,9 +381,9 @@ Tests:
 2. Decide identity (SSO or local accounts) and name the users, approvers and alert recipients.
 3. Approve the supervised pilot. Supply the pilot mailbox and consent, and the budget amounts; then run the pilot, record
    the 25 deferred cases, and meet the exit criteria.
-4. Provide the independent business-data source and its maintenance procedure for customer, material, supplier,
-   inventory and pricing data. The application has read-only views and no import, and ERP integration is not
-   required. Simulated data must not be used as production business data.
+4. Load the verified business data (customers, contacts, credit, items, suppliers, approved items, purchase prices,
+   stock counts, price list, FX, BOMs, routings) through the Master Data templates, by the owning roles; confirm the
+   role mapping A-MD-1 and the freshness limits (policy `master_data`). ERP integration is not required.
 5. Decide the supplier-quotation rules Q-1…Q-15, or keep the SQ-0 hold-for-review behaviour.
 6. Give a written go/no-go based on the pilot report.
 

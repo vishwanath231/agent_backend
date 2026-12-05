@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
@@ -25,6 +25,9 @@ class Customer(Base, Audited, Projection):
     outstanding_ar: Mapped[Decimal] = mapped_column(default=Decimal("0"))
     payment_terms: Mapped[str] = mapped_column(String(100), default="30 days from invoice")
     segment: Mapped[str | None] = mapped_column(String(40))
+    active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
+    credit_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # Finance maintained credit info
+    credit_verified_by: Mapped[str | None] = mapped_column(String(64))
     __table_args__ = (
         UniqueConstraint("source_system", "external_ref"),
         CheckConstraint("gstin IS NULL OR gstin ~ '^[0-9]{2}[A-Z0-9]{13}$'", name="gstin_format"),
@@ -41,6 +44,7 @@ class CustomerContact(Base, Audited, Projection):
     email: Mapped[str] = mapped_column(String(200), unique=True)
     phone: Mapped[str | None] = mapped_column(String(40))
     is_primary: Mapped[bool] = mapped_column(Boolean, default=False)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
     __table_args__ = (CheckConstraint("data_mode IN ('live', 'simulated')", name="data_mode"),)
 
 

@@ -66,7 +66,7 @@ The existing refusals remain:
 - a gateway URL that points at Anthropic;
 - missing agent keys in gateway mode.
 
-**Pilot and production start-up only:** the API refuses to start when its database role is a superuser, may create
+**Pilot and production start-up only:** the API refuses to start while any synthetic (fixture) master data is present (Master Data import provides the business records), and when its database role is a superuser, may create
 roles or databases, may CREATE in an application schema, owns application tables, or may UPDATE the audit log
 (`app/platform/ops.py` → `db_role_problems`). The application must connect as `agents_app`; migrations run as
 `agents_migrator` in a separate job.
@@ -80,6 +80,7 @@ roles or databases, may CREATE in an application schema, owns application tables
 | `MAX_REQUEST_BYTES` | 26 MiB | larger bodies → 413; bodies without a length (chunked) → 411 |
 | `METRICS_TOKEN` | empty | when set, `/metrics` needs `Authorization: Bearer <token>` |
 | `WORKER_SHUTDOWN_GRACE_S` | 20 | graceful shutdown wait for tasks in progress |
+| `MASTER_DATA_STANDALONE` | false | standalone master-data rules in development/demo (always on in pilot/production): only active, application-maintained master records; missing or stale data is unavailable (docs/operations/master-data.md) |
 | `FORWARDED_ALLOW_IPS` (uvicorn) | 127.0.0.1 in the image | proxies trusted for `X-Forwarded-For`; was `*` |
 
 ## 4. Where secrets live

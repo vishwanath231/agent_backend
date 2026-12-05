@@ -53,7 +53,7 @@ inputs below. None of them has been invented or assumed here.
 | Restricted model keys and budget amounts (values proposed in `pilot.gateway.env.example` and `pilot.env.example`) | E-7 | **Blocked** (Finance) |
 | Alert recipients / on-call for exit code 2 of the ops check | E-8 | **Blocked** |
 | Recovery and retention requirements (RPO/RTO, backup retention) | backup schedule | **Blocked** (OQ-28) |
-| Independent business-data source and maintenance procedure for the pilot database (customers, materials, suppliers, inventory, prices). The demo seed is refused, and the application has read-only views and no import (final-project-report.md §4) | pilot data | **Blocked** (R-18, operational dependency) |
+| Verified business data for the pilot database (customers, contacts, credit, items, suppliers, approved items, purchase prices, stock counts, price list, FX, BOMs, routings), loaded by their owners through **Master data** import templates (`deploy/master-data-templates/`). The application now maintains it standalone; the data itself must come from the business | pilot data | **Blocked** (owner input: the data) |
 | ERP integration | not required (standalone) | **Not applicable** (owner decision 05-Dec-2026) |
 | Written pilot authorisation (E-1) and, for phase 2, the external-send authorisation, recipients and send window | activation | **Blocked** |
 

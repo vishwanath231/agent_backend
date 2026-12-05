@@ -166,6 +166,11 @@ def artifact(aid: str, user: User = Depends(current_user), db: Session = Depends
         raise NotFound("artifact not found")
     elif art.kind in {"po_pdf", "rfq_pdf", "sq_review_evidence"} and not can(user, "procurement.read"):
         raise NotFound("artifact not found")
+    elif art.kind == "master_data_import":
+        from app.platform import mdm
+
+        if not mdm.can_write(user, art.entity_id or ""):  # source files of imports: the data type's maintainers only
+            raise NotFound("artifact not found")
     # Attachments are served as downloads, never rendered inline (untrusted content).
     return Response(data, media_type="application/octet-stream", headers={"Content-Disposition": f'attachment; filename="{art.filename}"',
                                                                           "X-Content-Type-Options": "nosniff"})
@@ -432,7 +437,11 @@ def policy_versions(key: str, user: User = Depends(require("policies.read")), db
 
 def _mask_audit(user: User, items: list[dict]) -> list[dict]:
     """Policy-change entries carry the old and new values; mask the quotation margin floor for callers without
-    `policies.margin_view`. The stored row and its hash are untouched (the chain is verified server-side)."""
+    `policies.margin_view`. Sensitive master data (credit, prices, purchase prices, routing costs) shows values only to
+    users who may read that data. The stored row and its hash are untouched (the chain is verified server-side)."""
+    from app.platform import mdm
+
+    items = [mdm.mask_audit_details(user, it) for it in items]
     if can(user, "policies.margin_view"):
         return items
     for it in items:

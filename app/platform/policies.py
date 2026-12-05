@@ -88,6 +88,13 @@ DEFAULTS: dict[str, dict[str, Any]] = {
     }, "description": "WF-01 §2.4 SLA defaults; working-hours calendar not documented (A-S2-SLA-1), so business-hour "
                       "SLAs run on elapsed time until one is set"},
     "llm_budget": {"value": {"daily_inr": "2000"}, "description": "Daily LLM spend cap"},
+    # Standalone master data (owner authorisation 05-Dec-2026, no ERP). In standalone mode (pilot/production) business data
+    # older than these limits is treated as unavailable: stock not counted within N days gives no availability, an FX
+    # rate older than N days is not used, credit information not verified by Finance within N days blocks the send
+    # approval. PROPOSED defaults; Finance/Management set the values (financial policy, signed off).
+    "master_data": {"value": {"stock_max_age_days": 7, "fx_max_age_days": 7, "credit_max_age_days": 30},
+                    "description": "Standalone master data: maximum age of stock counts, FX rates and verified customer credit "
+                                   "before they count as unavailable (PROPOSED defaults; owner to confirm)"},
     "fault_injection": {"value": {"mail_send_fail": 0, "peer_unavailable": []},
                         "description": "DEV ONLY: simulate adapter failures; ignored in production"},
 }
@@ -98,7 +105,7 @@ DEFAULTS: dict[str, dict[str, Any]] = {
 # not get these by holding policies.write; they need policies.financial_write (ASSUMPTION A-S5-1: Finance, Management)
 # and a recorded sign-off reference. Agents and system actors can never change them through put().
 FINANCIAL = frozenset({"approval_bands", "approval_matrix", "communication_approvals", "approval_expiry_days", "quotation",
-                       "scoring_weights"})
+                       "scoring_weights", "master_data"})
 # Policies an approval requirement (band, approver roles) is derived from: a change re-derives pending approvals.
 # (approval_expiry_days is stamped on each approval for evidence but does not move an existing expiry.)
 APPROVAL_KEYS = ("approval_bands", "approval_matrix", "communication_approvals")
@@ -390,6 +397,10 @@ def validate(key: str, value: dict[str, Any]) -> None:
         _same_keys(key, value)
         if _dec(key, value["daily_inr"], "daily_inr") < 0:
             raise _err(key, "daily_inr cannot be negative")
+    elif key == "master_data":
+        _same_keys(key, value)
+        for name in ("stock_max_age_days", "fx_max_age_days", "credit_max_age_days"):
+            _int(key, value[name], name, 1, 366)
     elif key == "fault_injection":
         _same_keys(key, value)
         _int(key, value["mail_send_fail"], "mail_send_fail", 0, 1000)

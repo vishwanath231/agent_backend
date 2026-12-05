@@ -50,6 +50,7 @@ python -m app.platform.ops check [--json]   # daily monitoring check: alerts, ex
 python -m app.service worker|scheduler|all  # workers/scheduler as their own process (RUN_WORKERS/RUN_SCHEDULER=false on the API)
 python scripts/manage_users.py list|create|set-roles|reset-password|deactivate ...   # user provisioning (audited, no UI)
 python scripts/db_backup.py backup|files|restore|verify ...   # backup, restore into a NEW database, faithful-restore check
+# Master data: console Master data section, or /api/v1/master-data/<type> (templates: deploy/master-data-templates/)
 python deploy/stack/smoke.py env|check|flow|settle             # isolated full-stack rehearsal (deploy/stack/docker-compose.yml)
 ```
 Operations runbooks: `docs/operations/` (environment profiles, deployment, backup/restore, monitoring/alerts, user
@@ -81,6 +82,7 @@ On Windows Git Bash use `python -X utf8`.
 - Money: `Decimal` via `core/money.py` (2 dp amounts, 4 dp unit prices), INR with Indian grouping in UI. Time: stored UTC, business dates IST, Mon–Sat business days.
 - IDs: `PREFIX-YYYY-NNNN` from `platform/ids.py` (seed floors match the Chapter 13 scenario).
 - Supplier quotations pass the SQ-0 fail-safe guard (`agents/procurement/quote_guard.py`) at extraction, every comparison build, review, selection, the AP-SUP-SELECT/AP-PO-ISSUE approve decisions (`approvals.before_approve`) and PO draft. A quote with unresolved guard reasons is never scored, ranked or recommended. Never add a path around it. A raised reason is sticky; it is cleared only by a resolution with corrected commercial evidence (SQ0/2: the supplier's document, not the quotation's own source; the corrected values the code requires, each found in that document; a note), bound to the commercial values (any later change voids it). A note alone never clears a reason. Exclusion from a comparison waits for business decision Q-14.
+- **Master data is maintained in the application (no ERP)**: `platform/mdm.py` (descriptors over the existing master tables; list, create, edit, status, export, templates, previewed all-or-nothing import; every change audited; never delete). Agents read master data only through `platform/masterdata.py` (`usable`, `where_usable`): active records always, and in standalone mode (pilot/production) only application-maintained ones (`data_mode=live`). Missing or stale stock, FX, credit or cost basis is an unavailable result, never an invented value; production dates are never calculated in standalone mode. Docs: `docs/operations/master-data.md`.
 - Capability results use the P-02 envelope (`platform/envelope.py`); `completed` with gaps becomes `completed_with_gaps`.
 - Every state change writes `audit.record(...)`; optimistic concurrency via `row_version` + `If-Match`.
 - Database: PostgreSQL only (ADR-013, ADR-014; no SQLite). One DB `manufacturing_agents`, nine schemas; every table is listed in `app.db.TABLE_SCHEMAS` and FKs are schema-qualified (`"sales.quotations.id"`). Money/qty `Decimal`→`numeric`, payloads `dict`/`list`→`jsonb`, `timestamptz`. Docs: `docs/database/`.

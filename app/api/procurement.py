@@ -209,6 +209,10 @@ def add_rfq_supplier(rid: str, body: RfqSupplierIn, user: User = Depends(require
     s = db.get(Supplier, body.supplier_id)
     if s is None:
         raise Invalid("unknown supplier")
+    from app.platform import masterdata as md
+
+    if not md.usable(s):
+        raise Invalid("supplier is inactive or not a maintained master record", code="SUPPLIER_INACTIVE")
     if not s.approved and not (body.exception_reason or "").strip():
         raise Invalid("unapproved supplier needs an exception reason (PR-BR-06)", code="EXCEPTION_REASON_REQUIRED")
     if db.execute(select(RfqSupplier).where(RfqSupplier.rfq_id == r.id, RfqSupplier.supplier_id == s.id)).first():
