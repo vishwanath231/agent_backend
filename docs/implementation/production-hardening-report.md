@@ -264,7 +264,37 @@ See `production-readiness-plan.md` §1 (R-1a … R-21).
 
 ## 13. Changed files and local commit IDs
 
-{{COMMITS}}
+| Repository | Branch (from) | Commits |
+|---|---|---|
+| agent-backend | `feat/production-hardening` (from `feat/acceptance-readiness` @ `31223b8`) | `9fcadb5` Stage 13 hardening (code, tests, deploy, docs); the next commit adds this table |
+| agent-frontend | `feat/production-hardening` (from `feat/acceptance-readiness` @ `5c637eb`) | `44bf709` password change, nginx HSTS/COOP and docs never proxied, base digests |
+| litellm-gateway | unchanged (`23407e3`) | none |
+| gcp-infra | unchanged | none |
+
+**Backend, new files:**
+- `app/platform/ops.py`, `app/service.py`;
+- `scripts/manage_users.py`, `scripts/db_backup.py`;
+- `constraints.txt`;
+- `deploy/profiles/*` (5), `deploy/stack/*` (compose, smoke, rehearsal profiles);
+- `docs/operations/*` (6), `docs/implementation/production-hardening-report.md`;
+- `tests/test_production_hardening.py`.
+
+**Backend, changed:**
+- `app/core/config.py`, `app/core/security.py`, `app/main.py`;
+- `app/api/auth.py`, `app/api/deps.py`, `app/api/platform.py`;
+- `app/platform/runtime.py`, `app/platform/scheduler.py`;
+- `scripts/export_attribution.py`;
+- `Dockerfile`, `docker-compose.yml`, `.env.example`, `CLAUDE.md`;
+- `docs/database/backup-recovery.md`, `docs/database/database-security.md`;
+- `docs/implementation/production-readiness-plan.md`, `docs/implementation/testing-status.md`.
+
+**Frontend:**
+- `src/features/auth/components/change-password-dialog.tsx` (+ test), `src/features/auth/api/auth-api.ts`;
+- `src/components/layout/user-menu.tsx`, `src/mocks/handlers.ts`;
+- `deploy/nginx.conf.template`, `Dockerfile`, `docs/implementation-notes.md`.
+
+**Evidence, outside the repositories:** `uat/evidence/stage13/` (JUnit, Playwright, Vitest and audit JSON, rehearsal and
+production-check logs, restore verifications, reconciliation output). No credentials.
 
 ## 14. Rollback procedures
 
