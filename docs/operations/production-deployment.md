@@ -95,7 +95,12 @@ Connections at `db-g1-small` (50, of which 3 are reserved):
 - jobs 1 to 2 each.
 
 Measured at idle on 06-Dec-2026: 7 to 8 connections on `manufacturing_agents` plus 2 for Cloud SQL itself. Worst case about
-22; a deployment briefly runs two revisions, about 38. Cloud SQL memory 45 %, CPU 10 to 12 %; Cloud Run instance memory
+22; a deployment briefly runs two revisions, about 38.
+
+**Observed on 06-Dec-2026:** after each deploy, the replaced revision kept running for about 45 minutes. For 9 minutes three revisions ran at once, and each instance is billed while it runs.
+- **Stale configuration:** the replaced revision's scheduler and workers stay active with the old configuration. Its mail-poll job delayed the new revision's Outlook polling, and with sending off its workers would hand an approved send to the simulator.
+- **After any redeploy:** approve no outgoing mail until Logging shows the old revision's `Finished server process` line.
+- **Verification:** the Outlook read path, budget enforcement (refusal at `daily_inr = 0`) and one live model call were verified on 06-Dec-2026 between 05:01 and 05:15 IST. The record is in `uat/evidence/deploy/production-15day-record-and-teardown.md`. Cloud SQL memory 45 %, CPU 10 to 12 %; Cloud Run instance memory
 about 25 % of 4.5 GiB at start-up.
 
 ### 5.2 Billing modes: split services evaluated, combined service kept
