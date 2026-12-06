@@ -5,6 +5,7 @@
 data
 .git
 .env
+.env.*
 docs
 playbook-pdf
 node_modules
