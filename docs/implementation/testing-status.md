@@ -14,7 +14,14 @@ full suite after the last change: 529 passed, 75 skipped, 0 failed (25 min 34 s)
 frontend: npm run check pass (lint, typecheck, vitest 18 files / 240 passed, build, verify:dist); axe 2/2 on the new screen;
   sign-in path +0.45 KiB gzip vs a control build without the change; diagram library only in lazy chunks
 terraform plan before release: 0 add / 1 change / 0 destroy = the known Cloud Run volume ordering diff only
-images: tag 20261206-135209 (built from the working trees)
+images: tag 20261206-135209 (built from the working trees, pushed); apply = image tags only (dbinit, migrate, ops-check jobs;
+  frontend, backend, litellm containers) + the known volume ordering diff; migrate job agents-migrate-9s2nk succeeded (no-op)
+production: revision agents-00010-2wf, 100 % traffic, all three containers on 20261206-135209; start-up complete, no ERROR
+  lines; /readyz 200; signed out: /api/v1/flow/catalog 401, /api/v1/flow/execution 401, /platform/agent-flow 200 (SPA);
+  live entry chunk references the lazy agent-flow-page chunk and contains no diagram-library code. Signed-in views in
+  production not exercised (needs the owner's sign-in).
+note: the earlier image 20261206-131010 (revision agents-00009, 13:14 IST) was built from the working trees mid-change and
+  carried an unverified intermediate Agent Flow; agents-00010 replaces it.
 ```
 
 ## Sign-in page and Approvals start page (frontend only): 06-Dec-2026
