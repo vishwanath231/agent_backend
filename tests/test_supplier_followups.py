@@ -143,7 +143,7 @@ def test_roles_without_authority_cannot_approve_or_send(rfq, login):
     for email in (SE, SH, "finance@company.example"):
         r = login(email).post(f"/api/v1/approvals/{a['id']}/decision", json={"decision": "approve", "artifact_hash": a["artifact_hash"]})
         assert r.status_code == 403
-    for email in ("stores@company.example", SE, ADMIN):
+    for email in ("stores@company.example", SE):
         assert login(email).post(f"/api/v1/procurement/supplier-followups/{x['id']}/send", json={}).status_code == 403
 
 

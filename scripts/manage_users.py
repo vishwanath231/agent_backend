@@ -12,8 +12,10 @@ the tool generate one, which it prints once for hand-over through a secure chann
   python scripts/manage_users.py deactivate --id USR-PM-02 --operator "..." --reason "left the company"   # leaver
   python scripts/manage_users.py activate | unlock | revoke-sessions --id USR-PM-02 --operator "..."
 
-Separation of duties: an administrator, operator or auditor role is not combined with a business role that writes or
-decides (ADR-022, P-04 §5): refused unless --allow-mixed-duties is given, and then recorded in the audit entry.
+Separation of duties: an operator or auditor role is not combined with a business role that writes or decides
+(ADR-022, P-04 §5): refused unless --allow-mixed-duties is given, and then recorded in the audit entry.
+platform_admin is not part of this rule: it already holds every permission (ADR-025), so it may be given alone or with
+any other role.
 """
 from __future__ import annotations
 
@@ -28,14 +30,14 @@ import sys
 
 from sqlalchemy import select
 
-from app.core.security import PERMISSIONS, ROLES, hash_password, password_problems
+from app.core.security import ADMIN_ROLE, PERMISSIONS, ROLES, hash_password, password_problems
 from app.db import session_scope
 from app.models.platform import User, UserSession
 from app.platform import audit
 
-OVERSIGHT_ROLES = {"platform_admin", "agent_operator", "auditor"}
+OVERSIGHT_ROLES = {"agent_operator", "auditor"}
 BUSINESS_AUTHORITY = (PERMISSIONS["approvals.decide"] | PERMISSIONS["sales.write"] | PERMISSIONS["procurement.write"]
-                      | PERMISSIONS["policies.financial_write"] | PERMISSIONS["procurement.grn"])
+                      | PERMISSIONS["policies.financial_write"] | PERMISSIONS["procurement.grn"]) - {ADMIN_ROLE}
 ID_RE = re.compile(r"^USR-[A-Z0-9][A-Z0-9-]{1,26}$")
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 

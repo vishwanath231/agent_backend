@@ -180,15 +180,17 @@ def test_password_change_rules_and_session_revocation(client, login):
     assert anon.post("/api/v1/auth/login", json={"email": "finance@company.example", "password": "Tall-river-stone-31"}).status_code == 200
 
 
-def test_administrator_and_operator_hold_no_business_authority():
-    """Separation of administrator, operator and business permissions (ADR-022)."""
-    from app.core.security import has_perm
+def test_operator_and_auditor_hold_no_business_authority_and_admin_holds_all():
+    """Operator and auditor stay separated from business permissions (ADR-022); the administrator holds every
+    permission in every module (ADR-025), including any permission added to the matrix later."""
+    from app.core.security import PERMISSIONS, has_perm
 
-    for role in ("platform_admin", "agent_operator", "auditor"):
+    for role in ("agent_operator", "auditor"):
         for perm in ("sales.write", "procurement.write", "procurement.select", "approvals.decide", "policies.financial_write",
                      "sales.cost_view", "finance.override", "procurement.grn"):
             assert not has_perm([role], perm), (role, perm)
-    assert has_perm(["platform_admin"], "policies.write") and has_perm(["agent_operator"], "emergency_stop")
+    assert [p for p in PERMISSIONS if not has_perm(["platform_admin"], p)] == []
+    assert has_perm(["agent_operator"], "emergency_stop")
     for role in ("sales_exec", "purchase_exec", "finance"):
         assert not has_perm([role], "agents.control") and not has_perm([role], "policies.write")
 
@@ -411,7 +413,11 @@ def test_user_provisioning_and_leaver_procedure(client, login, monkeypatch, caps
                    "--roles", "purchase_manager", "--password-stdin", *op, stdin="short\n")
     with pytest.raises(SystemExit, match="separation of duties"):
         _users_cli(monkeypatch, "create", "--id", "USR-PM-09", "--email", "new.pm@company.example", "--name", "New PM",
-                   "--roles", "purchase_manager,platform_admin", *op)
+                   "--roles", "purchase_manager,agent_operator", *op)
+    # ADR-025: platform_admin holds every permission, so it is not a separation-of-duties conflict
+    import manage_users  # on sys.path since the first _users_cli call
+    assert manage_users.parse_roles("platform_admin", False) == ["platform_admin"]
+    assert manage_users.parse_roles("purchase_manager,platform_admin", False) == ["platform_admin", "purchase_manager"]
     with pytest.raises(SystemExit, match="unknown"):
         _users_cli(monkeypatch, "create", "--id", "USR-PM-09", "--email", "new.pm@company.example", "--name", "New PM", "--roles", "superuser", *op)
     assert _users_cli(monkeypatch, "create", "--id", "USR-PM-09", "--email", "New.PM@company.example", "--name", "New PM",

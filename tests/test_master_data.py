@@ -55,13 +55,15 @@ def test_types_and_permissions_follow_existing_rbac(client, login):
     assert not any(t["can_write"] for t in types.values())
     fn = {t["name"]: t["can_write"] for t in login(FN).get("/api/v1/master-data/types").json()["types"]}
     assert fn["customer_credit"] and fn["price_list"] and fn["fx_rates"] and fn["routings"] and not fn["customers"]
-    for role in ("platform_admin", "agent_operator", "auditor"):
-        assert not any(has_perm([role], p) for p in ("masterdata.customer_write", "masterdata.credit_write", "masterdata.item_write",
-                                                     "masterdata.supplier_write", "masterdata.inventory_write", "masterdata.price_write",
-                                                     "masterdata.purchase_price_write", "masterdata.fx_write", "masterdata.bom_write",
-                                                     "masterdata.routing_write"))
+    writes = ("masterdata.customer_write", "masterdata.credit_write", "masterdata.item_write", "masterdata.supplier_write",
+              "masterdata.inventory_write", "masterdata.price_write", "masterdata.purchase_price_write", "masterdata.fx_write",
+              "masterdata.bom_write", "masterdata.routing_write")
+    for role in ("agent_operator", "auditor"):
+        assert not any(has_perm([role], p) for p in writes)
+    assert all(has_perm(["platform_admin"], p) for p in writes)  # ADR-025: the administrator maintains every type
+    assert all(t["can_write"] for t in login(AD).get("/api/v1/master-data/types").json()["types"])
     body = {"values": {"name": "Lakshmi Precision Works", "gstin": GSTIN_NEW}}
-    for who in (AD, OP, SE, PM, FN):
+    for who in (OP, SE, PM, FN):
         r = login(who).post("/api/v1/master-data/customers", json=body)
         assert r.status_code == 403, (who, r.status_code)
     au = login(AU)  # auditors read business data (existing RBAC) but never change it
@@ -254,8 +256,9 @@ def test_sensitive_master_data_is_masked_in_the_audit_log(client, login):
                                                                  "labour_cost_per_unit": "4", "overhead_per_unit": "2"}})
     assert r.status_code == 201, r.text
     entry = lambda s: next(x for x in s.get("/api/v1/audit?limit=50").json()["items"] if x.get("entity_type") == "md:routings")  # noqa: E731
-    masked = entry(login(AD))  # platform_admin reads the audit log, never the costs (ADR-022)
+    masked = entry(login(AU))  # the auditor reads the audit log but not the costs (no sales.cost_view)
     assert masked.get("masked") and all(v == ["***", "***"] for v in masked["details"]["changes"].values())
+    assert not entry(login(AD)).get("masked")  # ADR-025: the administrator sees everything
     full = entry(fn)
     assert full["details"]["changes"]["machine_cost_per_unit"] == [None, "9.5"]
 

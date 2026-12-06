@@ -1,5 +1,6 @@
-"""Operations & Cost (GET /api/v1/usage/operations and the summary/run-log additions) and platform_admin visibility
-(ADR-022): Admin reads every business module but holds no transaction, cost or financial-policy authority."""
+"""Operations & Cost (GET /api/v1/usage/operations and the summary/run-log additions) and platform_admin authority
+(ADR-025, supersedes the read-only admin of ADR-022): Admin reads and does everything in every module, approvals
+included, under the person-based rules (no self-approval)."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta
@@ -140,7 +141,7 @@ def test_operations_never_returns_gateway_keys(login, monkeypatch):
         assert secret not in r.text and "api_key" not in r.text, url
 
 
-# ------------------------------------------------------------------ platform_admin visibility (ADR-022)
+# ------------------------------------------------------------------ platform_admin: every module, full authority (ADR-025)
 def _quotation_and_approval(login):
     send_mail(login(SE), "sales", "priya.raman@kaverimotion.example", ENQUIRY_SUBJECT, ENQUIRY_BODY)
     sh = login(SH)
@@ -165,48 +166,68 @@ def test_admin_reads_every_business_module(login):
     assert any(e["id"] == enq["id"] for e in adm.get("/api/v1/sales/enquiries").json()["items"])
 
 
-def test_admin_gets_read_only_business_access(login):
+def test_admin_has_full_business_authority(login):
+    """ADR-025: the administrator holds every permission in every module, including approvals of any role."""
     enq, q, apr = _quotation_and_approval(login)
     adm = login(ADMIN)
-    # restricted financial fields stay hidden
-    assert "internal" not in adm.get(f"/api/v1/sales/quotations/{q['id']}").json()
+    # cost and margin are visible
+    assert "internal" in adm.get(f"/api/v1/sales/quotations/{q['id']}").json()
     pkg = adm.get(f"/api/v1/approvals/{apr.id}").json()
-    assert pkg["actionable"] is False
-    assert not {"cost_total", "margin_pct", "min_margin_pct"} & set(pkg["package"].get("3_amounts", {}))
-    # no transaction authority
-    hdr = {"If-Match": str(q["row_version"])}
-    assert adm.patch(f"/api/v1/sales/quotations/{q['id']}", json={"notes": "x"}, headers=hdr).status_code == 403
-    assert adm.post(f"/api/v1/sales/quotations/{q['id']}/submit").status_code == 403
-    assert adm.post(f"/api/v1/approvals/{apr.id}/decision",
-                    json={"decision": "approve", "artifact_hash": apr.artifact_hash}).status_code == 403
-    assert adm.post("/api/v1/procurement/comparisons/CMP-X/selection", json={"quotation_id": "SQ-X", "reason": "x"}).status_code == 403
-    assert adm.post("/api/v1/procurement/purchase-orders/PO-X/grn", json={}).status_code == 403
-    assert adm.post("/api/v1/sales/followups/FUP-X/send", json={}).status_code == 403
-    assert adm.post("/api/v1/procurement/supplier-followups/SFU-X/send", json={}).status_code == 403
-    assert adm.post("/api/v1/sales/customers/CUST-0042/credit-override", json={"reason": "x"}).status_code == 403
+    assert "platform_admin" not in pkg["current_stage_roles"]  # the matrix names a business role ...
+    assert pkg["actionable"] is True  # ... and the administrator may still decide it
+    assert {"cost_total", "margin_pct"} <= set(pkg["package"].get("3_amounts", {}))
+    assert any(a["id"] == apr.id for a in adm.get("/api/v1/approvals?mine=true").json()["items"])
+    # every business write passes the permission check (unknown ids end in 404/409/422, never 403)
+    for path, body in (("/api/v1/procurement/comparisons/CMP-X/selection", {"quotation_id": "SQ-X", "reason": "x"}),
+                       ("/api/v1/procurement/purchase-orders/PO-X/grn", {}),
+                       ("/api/v1/sales/followups/FUP-X/send", {}),
+                       ("/api/v1/procurement/supplier-followups/SFU-X/send", {}),
+                       ("/api/v1/sales/customers/CUST-X/credit-override", {"reason": "x"})):
+        r = adm.post(path, json=body)
+        assert r.status_code in {404, 409, 422}, (path, r.status_code, r.text)
+    # the administrator approves; the record shows it was an administrator decision, not the band role
+    r = adm.post(f"/api/v1/approvals/{apr.id}/decision", json={"decision": "approve", "artifact_hash": apr.artifact_hash})
+    assert r.status_code == 200, r.text
     with SessionLocal() as db:
-        assert db.get(Approval, apr.id).status == "pending"
+        a = db.get(Approval, apr.id)
+        last = a.decisions[-1]
+        assert last["by"] == "USR-AD-01" and last["basis"] == "admin" and last["roles"] == ["platform_admin"]
+        assert a.status == "approved" or a.stage == 1
 
 
-def test_admin_cannot_change_financial_policies_or_see_the_margin_floor(login):
-    adm, fin, aud = login(ADMIN), login("finance@company.example"), login(AUDITOR)
-    r = adm.put("/api/v1/policies/approval_bands", json={"value": {"B1_max": "1", "B2_max": "2"}, "reason": "x", "sign_off_ref": "y"},
-                headers={"If-Match": "1"})
-    assert r.status_code == 403
+def test_admin_approves_its_own_request(login):
+    """ADR-025 (project-owner decision): the administrator may also decide its own requests; the record says so."""
+    from app.models.platform import User
+    from app.platform import approvals as engine
+
+    _, _, apr = _quotation_and_approval(login)
+    with SessionLocal() as db:
+        a = db.get(Approval, apr.id)
+        a.requested_by = "USR-AD-01"
+        db.commit()
+        assert engine.can_decide(db, db.get(User, "USR-AD-01"), db.get(Approval, apr.id)) is True
+    r = login(ADMIN).post(f"/api/v1/approvals/{apr.id}/decision", json={"decision": "approve", "artifact_hash": apr.artifact_hash})
+    assert r.status_code == 200, r.text
+    with SessionLocal() as db:
+        last = db.get(Approval, apr.id).decisions[-1]
+        assert last["by"] == "USR-AD-01" and last["basis"] == "admin" and last["requester_approval"] is True
+    # business requesters keep the rule: tests/test_admin_authority.py::test_other_roles_keep_the_matrix_and_the_no_self_approval_rule
+
+
+def test_admin_changes_financial_policies_and_sees_the_margin_floor(login):
+    adm, op = login(ADMIN), login("operator@company.example")
     quotation = adm.get("/api/v1/policies").json()["quotation"]
-    assert quotation["masked"] is True and quotation["value"]["min_margin_pct"] is None and quotation["can_edit"] is False
-    assert all(h["value"]["min_margin_pct"] is None for h in adm.get("/api/v1/policies/quotation/versions").json()["items"])
-    # Finance changes the floor; the audit entry carries old and new values. The admin's audit view masks the floor.
-    cur = fin.get("/api/v1/policies").json()
-    val = {**cur["quotation"]["value"], "min_margin_pct": "19"}
-    r = fin.put("/api/v1/policies/quotation", json={"value": val, "reason": "review", "sign_off_ref": "FIN-1"},
-                headers={"If-Match": str(cur["quotation"]["row_version"])})
+    assert quotation["masked"] is False and quotation["value"]["min_margin_pct"] is not None and quotation["can_edit"] is True
+    val = {**quotation["value"], "min_margin_pct": "19"}
+    r = adm.put("/api/v1/policies/quotation", json={"value": val, "reason": "review", "sign_off_ref": "FIN-1"},
+                headers={"If-Match": str(quotation["row_version"])})
     assert r.status_code == 200, r.text
     entry = next(i for i in adm.get("/api/v1/audit?entity_id=quotation").json()["items"] if i["action"] == "policy.update")
-    assert entry["masked"] is True and entry["details"]["new"]["min_margin_pct"] is None
-    assert entry["details"]["old"]["min_margin_pct"] is None
-    hist = adm.get("/api/v1/audit/quotation/history").json()["items"]
-    assert all((h.get("details") or {}).get("new", {}).get("min_margin_pct") is None for h in hist)
-    seen = next(i for i in aud.get("/api/v1/audit?entity_id=quotation").json()["items"] if i["action"] == "policy.update")
-    assert seen["details"]["new"]["min_margin_pct"] == "19"
+    assert not entry.get("masked") and entry["details"]["new"]["min_margin_pct"] == "19"
+    # The floor stays masked for roles without policies.margin_view (the operator).
+    mine = op.get("/api/v1/policies").json()["quotation"]
+    assert mine["masked"] is True and mine["value"]["min_margin_pct"] is None and mine["can_edit"] is False
+    assert all(h["value"]["min_margin_pct"] is None for h in op.get("/api/v1/policies/quotation/versions").json()["items"])
+    hist = op.get("/api/v1/audit/quotation/history").json()["items"]
+    assert hist and all((h.get("details") or {}).get("new", {}).get("min_margin_pct") is None for h in hist)
     assert adm.get("/api/v1/audit/verify").json()["intact"] is True  # masking is a view; the chain is untouched

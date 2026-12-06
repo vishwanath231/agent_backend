@@ -310,7 +310,8 @@ def _stages(key: str, where: str, stages: Any) -> None:
         unknown = [r for r in st if r not in ROLES]
         if unknown:
             raise _err(key, f"{where}: unknown role(s) {unknown}")
-        if "agent_operator" in st or "platform_admin" in st or "auditor" in st:
+        # platform_admin may decide every stage anyway (ADR-025), so naming it here is allowed but not needed.
+        if "agent_operator" in st or "auditor" in st:
             raise _err(key, f"{where}: technical and audit roles cannot approve business actions")
 
 

@@ -4,6 +4,9 @@
   invalidates the approval (decision returns 409; execution refuses).
 * Bands from policy; sequential stages for B3 where configured.
 * Self-approval refused; delegation honoured; expiry = min(7 days, artifact validity).
+* The administrator (platform_admin) may decide any stage of any approval, whatever roles the matrix names, also on
+  its own requests and at several stages in turn (ADR-025, project-owner decision). Each stage is still an explicit,
+  separately audited decision recorded as the administrator (basis "admin"); nothing is approved automatically.
 """
 from __future__ import annotations
 
@@ -20,6 +23,7 @@ from sqlalchemy.orm import Session
 from app.core.errors import Conflict, Forbidden, Invalid, NotFound
 from app.core.logging import current_trace_id
 from app.core.money import D
+from app.core.security import ADMIN_ROLE, is_admin
 from app.core.timeutil import aware, now
 from app.models.platform import Approval, ArtifactSnapshot, User
 from app.platform import audit, events, notifications, policies
@@ -270,7 +274,7 @@ def revalidate_pending(db: Session, actor: str, why: str) -> dict[str, int]:
 
 
 def _user_can_act(db: Session, user: User, roles: list[str]) -> tuple[bool, str | None]:
-    if set(user.roles) & set(roles):
+    if set(user.roles) & set(roles) or is_admin(user.roles):  # ADR-025: the administrator acts at every stage
         return True, None
     # Delegation: someone holding the role delegated to this user and the delegation is current.
     for u in db.execute(select(User).where(User.delegate_to == user.id)).scalars():
@@ -283,6 +287,8 @@ def can_decide(db: Session, user: User, apr: Approval) -> bool:
     """Same rule as decide() (without the hash check): used by the inbox to show only actionable approvals."""
     if apr.status != "pending" or apr.stage >= len(apr.required_roles):
         return False
+    if is_admin(user.roles):  # ADR-025: every stage, also on the administrator's own requests
+        return True
     is_requester = user.id in {apr.requested_by, apr.requested_for_user}
     right = policies.requester_may_approve(db, apr.action)
     if is_requester and not right:
@@ -294,9 +300,11 @@ def can_decide(db: Session, user: User, apr: Approval) -> bool:
 
 
 def _acting_roles(db: Session, user: User, delegator: str | None, stage_roles: list[str]) -> list[str]:
-    """The band role(s) the decision is made under: the approver's own, or the delegating user's."""
+    """The band role(s) the decision is made under: the approver's own, or the delegating user's. An administrator
+    without a band role decides as platform_admin (ADR-025)."""
     holder = db.get(User, delegator) if delegator else user
-    return sorted(set(holder.roles if holder else []) & set(stage_roles))
+    roles = sorted(set(holder.roles if holder else []) & set(stage_roles))
+    return roles or ([ADMIN_ROLE] if holder and is_admin(holder.roles) else [])
 
 
 def current_hash(db: Session, apr: Approval) -> tuple[int, str]:
@@ -348,20 +356,23 @@ def decide(db: Session, approval_id: str, user: User, decision: str, reason: str
         raise Invalid("reason is required to reject or request changes", code="REASON_REQUIRED")
     # P-04 §5.2: no self-approval, except where the matrix row explicitly lets the requester approve (requester_may_approve).
     # Then the requester (or the person the request was made for) may approve even without the band role; nobody
-    # else gains anything from the flag.
+    # else gains anything from the flag. The administrator is exempt (ADR-025, project-owner decision 06-Dec-2026): it
+    # decides any stage, also of its own requests; every stage is still a separate, explicit, audited decision.
     is_requester = user.id == apr.requested_by or user.id == apr.requested_for_user
     requester_right = policies.requester_may_approve(db, apr.action)
-    if is_requester and not requester_right:
+    admin = is_admin(user.roles)
+    if is_requester and not requester_right and not admin:
         raise Forbidden("self-approval is not allowed (P-04)", code="SELF_APPROVAL")
     stage_roles = apr.required_roles[apr.stage]
     allowed, delegator = _user_can_act(db, user, stage_roles)
     if allowed:
-        basis, acting_roles = ("delegation" if delegator else "role"), _acting_roles(db, user, delegator, stage_roles)
+        acting_roles = _acting_roles(db, user, delegator, stage_roles)
+        basis = "delegation" if delegator else ("role" if set(user.roles) & set(stage_roles) else "admin")
     elif is_requester and requester_right:
         allowed, basis, acting_roles = True, "requester", sorted(user.roles)
     if not allowed:
         raise Forbidden(f"requires one of {stage_roles}", code="NOT_APPROVER")
-    if any(d.get("by") == user.id and d.get("decision") == "approve" for d in _current_round(apr.decisions)):
+    if not admin and any(d.get("by") == user.id and d.get("decision") == "approve" for d in _current_round(apr.decisions)):
         raise Forbidden("same person cannot approve two stages", code="SELF_APPROVAL")
     # Hash binding: the decision must reference the exact content, and content must be unchanged.
     version, live_hash = current_hash(db, apr)
@@ -389,7 +400,8 @@ def decide(db: Session, approval_id: str, user: User, decision: str, reason: str
     audit.record(db, user.id, f"approval.{decision}", "approval", apr.id,
                  {"action": apr.action, "artifact": f"{apr.artifact_type}:{apr.artifact_id}@v{apr.artifact_version}",
                   "hash": apr.artifact_hash, "reason": reason, "on_behalf_of": delegator, "stage": rec["stage"],
-                  "roles": acting_roles, "basis": basis, "requester_approval": is_requester},
+                  "roles": acting_roles, "basis": basis, "requester_approval": is_requester,
+                  "status": {"from": "pending", "to": apr.status}, "stage_after": apr.stage},
                  ip=ip)
     db.flush()
     if apr.status != "pending":

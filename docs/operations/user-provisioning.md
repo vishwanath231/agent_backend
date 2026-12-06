@@ -26,9 +26,11 @@ Every command needs `--operator "<who>"`. The audit actor is `cli:<operator>`, w
 - **Passwords.** A password is never a command-line argument, because it would stay in the shell history. Give it on
   stdin with `--password-stdin`, or let the tool generate one. A generated password is printed once, for hand-over
   through a secure channel, and the user replaces it under *Account → Change password*.
-- **Separation of duties.** An administrator, operator or auditor role (`platform_admin`, `agent_operator`, `auditor`)
-  combined with a business role that writes or decides is refused. The rule follows ADR-022 and P-04 §5. It is allowed
-  only with `--allow-mixed-duties`, which the audit entry records, and needs the owner's written approval.
+- **Separation of duties.** An operator or auditor role (`agent_operator`, `auditor`) combined with a business role
+  that writes or decides is refused. The rule follows ADR-022 and P-04 §5. It is allowed only with
+  `--allow-mixed-duties`, which the audit entry records, and needs the owner's written approval.
+  `platform_admin` is outside this rule: it holds **every** permission, including every approval at every stage and on
+  its own requests (ADR-025). Give it only to accountable people; its actions are audited under its own identity.
 - **Roles.** Only roles in the permission matrix (`app/core/security.py`) are accepted.
 
 ## 2. Password rules and sign-in protection

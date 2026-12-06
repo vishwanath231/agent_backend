@@ -41,14 +41,16 @@ def _put(s, key, value, reason="Finance review Q4", sign_off="FIN-SO-2026-014", 
     return s.put(f"/api/v1/policies/{key}", json=body, headers={"If-Match": str(rv)})
 
 
-def test_platform_admin_has_no_financial_authority_but_keeps_operational_policies(login):
+def test_platform_admin_edits_financial_and_operational_policies(login):
+    """ADR-025: the administrator holds policies.financial_write as well as policies.write."""
     ad = login(ADMIN)
     ps = ad.get("/api/v1/policies").json()
     for key in ("approval_bands", "approval_matrix", "communication_approvals", "quotation", "scoring_weights",
                 "approval_expiry_days"):
-        assert ps[key]["financial"] is True and ps[key]["can_edit"] is False, key
-        r = _put(ad, key, ps[key]["value"])
-        assert r.status_code == 403, (key, r.text)
+        assert ps[key]["financial"] is True and ps[key]["can_edit"] is True, key
+    r = _put(ad, "approval_bands", BANDS)
+    assert r.status_code == 200, r.text
+    assert r.json()["value"]["B1_max"] == BANDS["B1_max"]
     assert ps["send_window"]["can_edit"] is True and ps["send_window"]["financial"] is False
     sw = {**ps["send_window"]["value"], "end": 18}
     r = ad.put("/api/v1/policies/send_window", json={"value": sw, "reason": "operations hours"},

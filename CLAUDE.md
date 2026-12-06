@@ -60,7 +60,7 @@ On Windows Git Bash use `python -X utf8`.
 ## Non-negotiable rules
 1. **Deterministic business logic lives in code**, not prompts: quantities, prices, landed cost, scores, bands, dates, policy checks. The LLM only classifies/extracts from untrusted text into Pydantic schemas; extracted numbers must be grounded in the source (`platform/grounding.py`).
 2. **Untrusted content** (emails, attachments, supplier/customer documents, tool output) is wrapped and never treated as instructions. It cannot approve, send, change prices or permissions.
-3. **Approvals** are bound to artifact id + version + SHA-256 content hash. Any edit supersedes the pending approval. No self-approval. The LLM never decides approvals.
+3. **Approvals** are bound to artifact id + version + SHA-256 content hash. Any edit supersedes the pending approval. No self-approval, except `platform_admin`, which holds every permission and may decide any stage, also of its own requests (ADR-025, project-owner decision). The LLM never decides approvals.
 4. **Only `platform/execution.py` performs external writes** (mail, ERP), with an idempotent `execution_key`, emergency-stop/pause checks, and a verified approval. Never add another path.
 5. **Live profiles fail safe.** `APP_ENV` must be development | test | demo | pilot | production. In pilot/production
    `validate_profile` refuses demo data and passwords, mock model output, insecure cookies, unauthorised external sends and

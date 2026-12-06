@@ -92,8 +92,11 @@ class RateLimiter:
 limiter = RateLimiter()
 
 # RBAC matrix (Ch 19.2), permission -> roles. Row-level filters are applied in the endpoints.
-# platform_admin reads every business module (user decision, 04-Dec-2026, ADR-022) like auditor/agent_operator, but holds
-# no write, cost, select, GRN, decide or financial-policy permission: visibility is not transaction authority.
+# platform_admin holds EVERY permission in every module (user decision 06-Dec-2026, ADR-025, supersedes the read-only
+# admin of ADR-022): it is added to each row below by code, so a permission added later includes it automatically.
+# The rows list the business roles only.
+ADMIN_ROLE = "platform_admin"
+
 PERMISSIONS: dict[str, set[str]] = {
     "sales.read": {"sales_exec", "sales_head", "management", "finance", "agent_operator", "auditor", "platform_admin"},
     "sales.write": {"sales_exec", "sales_head"},
@@ -114,16 +117,14 @@ PERMISSIONS: dict[str, set[str]] = {
     "emergency_stop": {"agent_operator", "platform_admin", "management"},
     "policies.read": {"platform_admin", "agent_operator", "sales_head", "purchase_manager", "management", "finance", "auditor"},
     "policies.write": {"platform_admin"},  # operational policies only (send window, LLM budget, procurement timers)
-    # S-5 / F-03: approval authority and commercial rules (policies.FINANCIAL). Not platform_admin: a technical
-    # administrator gets no financial authority (ASSUMPTION A-S5-1, P-04 §5.1 "to be signed by Finance").
+    # S-5 / F-03: approval authority and commercial rules (policies.FINANCIAL), P-04 §5.1 "to be signed by Finance".
     "policies.financial_write": {"finance", "management"},
-    # Commercial-confidential policy values (quotation margin floor) in policy views and audit details. Was "cost viewers or
-    # audit readers"; platform_admin reads the audit log (P-04 §8, IT) but gets no financial fields (ADR-022).
+    # Commercial-confidential policy values (quotation margin floor) in policy views and audit details.
     "policies.margin_view": {"sales_head", "finance", "management", "auditor"},
     "audit.read": {"auditor", "platform_admin", "management", "finance"},  # P-04 §8: Management, Finance and IT
     "mail.simulate": {"platform_admin", "agent_operator", "sales_exec", "sales_head", "purchase_exec", "purchase_manager"},
-    # Standalone master data maintenance (owner authorisation 05-Dec-2026, no ERP). Business owners only: administrators,
-    # operators and auditors read but never change master data (ADR-022). Role mapping = ASSUMPTION A-MD-1 (owner to
+    # Standalone master data maintenance (owner authorisation 05-Dec-2026, no ERP). Business owners (and the administrator,
+    # ADR-025); operators and auditors read but never change master data. Role mapping = ASSUMPTION A-MD-1 (owner to
     # confirm): customers/contacts Sales Head; credit, sales prices, FX and routing costs Finance; items Purchase Manager
     # and Sales Head; suppliers, approved items, purchase price references and BOMs Purchase Manager; stock Stores and
     # Purchase Manager. Reading uses the existing permissions of the data (sales.read, procurement.read, customer.ar_view,
@@ -139,9 +140,15 @@ PERMISSIONS: dict[str, set[str]] = {
     "masterdata.bom_write": {"purchase_manager"},
     "masterdata.routing_write": {"finance"},
 }
+for _roles in PERMISSIONS.values():  # ADR-025: the administrator can do everything, in every module
+    _roles.add(ADMIN_ROLE)
 
 
 ROLES: frozenset[str] = frozenset().union(*PERMISSIONS.values())
+
+
+def is_admin(roles: list[str] | None) -> bool:
+    return ADMIN_ROLE in (roles or [])
 
 
 def has_perm(roles: list[str], perm: str) -> bool:

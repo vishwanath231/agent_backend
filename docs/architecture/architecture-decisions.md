@@ -148,7 +148,7 @@ Decimals use unconstrained `numeric`, so the stored scale, and therefore approva
 - The P-02 §10 Daily Activity Summary is built by one deterministic builder for both agents (`platform/daily_summary.py`): exactly the six sections, no narrative. JOB-08 (19:00 IST) produces one artifact per agent and day (kind `daily_summary`, idempotent by file name, SHA-256 kept) and notifies the business owner once (`dsum|agent|date`). It is read in the Agent monitor ("Daily summaries" tab), not a new screen.
 
 ## ADR-022 Platform administrator sees every module, read-only; Operations & Cost restored as its own screen
-**Status:** accepted (user decision "Restore Operations & Cost Page and Admin Module Visibility", 04-Dec-2026). Extends ADR-018. **Decision:**
+**Status:** accepted (user decision "Restore Operations & Cost Page and Admin Module Visibility", 04-Dec-2026). Extends ADR-018. **Superseded in part by ADR-025 (06-Dec-2026): the administrator now holds every permission; the read-only rules for `platform_admin` below no longer apply. The margin-floor masking and the Operations & Cost decisions stand.** **Decision:**
 - `platform_admin` gains the read permissions only: `sales.read`, `sales.all_rows`, `procurement.read`, `approvals.read` (the pattern already used for `auditor` and `agent_operator`). It gets **no** `sales.write`, `sales.cost_view`, `procurement.write`, `procurement.select`, `procurement.grn`, `approvals.decide`, `policies.financial_write` or `credit.override`. Every write endpoint keeps its existing permission check; nothing is bypassed. `policies.py` still refuses `platform_admin` as an approver (separation of duties).
 - New permission `policies.margin_view` (Sales Head, Finance, Management, Auditor): the quotation margin floor (`min_margin_pct`) is masked in `/policies`, `/policies/{key}/versions`, and in policy/quotation entries of `/audit` and `/audit/{id}/history` (`masked: true`). This also closes an earlier leak: any `sales.read` holder could read the floor from the quotation history. The audit hash chain is unaffected (masking is on the response only).
 - Operations & Cost (PROPOSED-OPS-COST, originally frontend b700c33 / backend 60d607a; folded into the Agent monitor in Stage 3) is again its own screen under Admin, behind `agents.read`. It shows aggregates only; single executions, traces and retries stay on the Agent monitor and are linked from it.
@@ -224,3 +224,39 @@ Decimals use unconstrained `numeric`, so the stored scale, and therefore approva
 - False positives: 0 masked spans over 189 project texts. The 7 blocks in that set were all deliberate injection or credential test strings.
 - In gateway mode, skill evals count an injection case as passed when the gateway blocks it **and** the app's own detector flags the text.
 - The guardrail lists stay in step with the app through `tests/test_guardrails.py`: the guardrail names, the tool names and the injection patterns.
+
+## ADR-025 Administrator holds every permission and decides every approval (super administrator)
+**Status:** accepted (project-owner decision, 06-Dec-2026: "admin can do everything … every module", and the written
+authorisation "Immediate Production Change — Admin Full Access and Approval Authority"). **Supersedes** the read-only
+administrator of ADR-022 and its "Not adopted: a super-user role or an RBAC bypass". Amends P-04 §5.2 (no
+self-approval) and the CLAUDE.md approval rule **for `platform_admin` only**. **Decision:**
+- **One central rule.** `app/core/security.py` adds `platform_admin` (`ADMIN_ROLE`) to every row of `PERMISSIONS` in
+  code, so every `require(...)`/`can(...)` check, every row-level filter (`sales.all_rows`), every field mask
+  (`sales.cost_view`, `customer.ar_view`, `policies.margin_view`, sensitive master data) and every master-data write
+  (all 12 types, including Finance-owned credit, prices, FX and routing costs) admits the administrator. A permission added
+  later includes it automatically. `/auth/me` therefore lists every permission for existing admin accounts at once, and
+  the console (which gates on that list) shows every page, action and button. No other role gains anything.
+- **Approvals** (`platform/approvals.py`): the administrator may decide every approval type (AP-QUO-SEND, AP-DISC,
+  AP-DEL-COMMIT, AP-RFQ-SEND, AP-SUP-SELECT, AP-PO-ISSUE, AP-FUP-SEND, AP-SUP-FUP-SEND) in every band, at every stage,
+  whatever roles the matrix names, also on its own requests and at several stages in turn. This applies to pending and
+  future approvals, because eligibility is evaluated at decision time. Each stage is still an explicit decision with its
+  own audit event; nothing is approved automatically. The decision is recorded as the administrator: `by` = the admin
+  user, `basis: "admin"`, `roles: ["platform_admin"]` (never as the band role), and the audit entry now also carries the
+  status transition (`status: {from, to}`, `stage_after`). The send-window override follows the same rule.
+- **Unchanged safeguards** (they apply to the administrator too): authentication, CSRF, input validation, hash binding
+  of approvals (any edit supersedes), SQ-0 at selection and at the AP-SUP-SELECT/AP-PO-ISSUE approve step, evidence-based
+  supplier review (a note alone never clears a reason), missing/stale master-data checks, workflow-state validation,
+  idempotent execution keys, the model budget, external-send configuration, the emergency stop, the append-only audit
+  hash chain, and secrets never returned by the API.
+- **Other roles keep every limit:** the matrix, no self-approval, one person never approves two stages, operators and
+  auditors never approve or write business data. The approval matrix still refuses `agent_operator` and `auditor`;
+  naming `platform_admin` there is allowed but unnecessary.
+- **User CLI** (`scripts/manage_users.py`): `platform_admin` is no longer an "oversight" role in the mixed-duties rule
+  (it already holds everything); `agent_operator`/`auditor` + a business role is still refused without
+  `--allow-mixed-duties`.
+
+**Consequence:** separation of duties no longer holds for anyone with `platform_admin`: one admin account can request,
+approve every stage and send. Give the role only to accountable people. The audit log shows every such action under the
+administrator's own identity, with `basis: "admin"` on approvals.
+**Not adopted:** impersonation or role switching; an approval bypass that skips the decision step; any change to
+validation, SQ-0, budgets, external-send configuration or the audit chain; a user-management screen (users stay CLI-only).

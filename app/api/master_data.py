@@ -1,7 +1,7 @@
 """Master Data API (/api/v1/master-data): standalone maintenance of the existing master tables (app/platform/mdm.py).
 
 Read access follows the data's existing permissions (sales.read, procurement.read, customer.ar_view, sales.cost_view);
-writes need a masterdata.*_write permission held only by business owners (never administrators, operators or auditors).
+writes need a masterdata.*_write permission held by business owners and the administrator (never operators or auditors).
 Every mutation needs the session's CSRF token; edits need If-Match (row_version). There is no delete endpoint.
 """
 from __future__ import annotations

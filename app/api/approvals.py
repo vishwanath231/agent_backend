@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import can, require, row
 from app.core.errors import Conflict, Forbidden, Invalid, NotFound
+from app.core.security import is_admin
 from app.core.timeutil import now
 from app.db import get_db
 from app.models.platform import Approval, ArtifactSnapshot, User
@@ -120,11 +121,11 @@ def send_window_override(aid: str, body: SendWindowOverrideIn, user: User = Depe
     if a.status != "approved" or a.execution_status != "deferred":
         raise Conflict(f"nothing to release: approval is {a.status}, execution {a.execution_status or 'not started'}",
                        code="NOT_DEFERRED")
-    if user.id in {a.requested_by, a.requested_for_user}:
+    if user.id in {a.requested_by, a.requested_for_user} and not is_admin(user.roles):  # ADR-025
         raise Forbidden("the requester cannot override the send window for their own request", code="SELF_APPROVAL")
     approver_roles = {r for stage in a.required_roles for r in stage}
     decided = any(d.get("by") == user.id and d.get("decision") == "approve" for d in a.decisions)
-    if not (decided or approver_roles & set(user.roles or [])):
+    if not (decided or approver_roles & set(user.roles or []) or is_admin(user.roles)):  # ADR-025
         raise Forbidden("only an approver of this request can override the send window", code="NOT_APPROVER")
     ov = {"by": user.id, "at": now().isoformat(), "reason": body.reason.strip()}
     a.related = {**(a.related or {}), "send_window_override": ov}
