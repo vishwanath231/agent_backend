@@ -37,7 +37,7 @@ os.environ.update({
     "APP_ENV": "test", "DATA_DIR": _TMP, "DATABASE_URL": TEST_DB_URL, "MIGRATION_DATABASE_URL": TEST_DB_URL,
     "MIGRATE_ON_START": "false", "RUN_WORKERS": "false",
     "RUN_SCHEDULER": "false", "LLM_MODE": "mock", "LLM_PROVIDER": "", "MAIL_MODE": "simulator", "ALLOW_EXTERNAL_SEND": "false",
-    "DEMO_PASSWORD": "test-only-password", "SEED_DEMO_DATA": "true", "API_RATE_PER_MIN": "100000", "LOGIN_RATE_PER_MIN": "1000", "SESSION_TTL_HOURS": "720",
+    "DEMO_PASSWORD": "test-only-password", "DEMO_LOGIN_EMAIL": "", "SEED_DEMO_DATA": "true", "API_RATE_PER_MIN": "100000", "LOGIN_RATE_PER_MIN": "1000", "SESSION_TTL_HOURS": "720",
     "ANTHROPIC_API_KEY": "", "ANTHROPIC_FOUNDRY_API_KEY": "", "SMTP_PASSWORD": "",
     # gateway credentials from a developer .env never reach the unit tests (gateway tests set their own)
     "LITELLM_SALES_API_KEY": "", "LITELLM_PROCUREMENT_API_KEY": "", "LITELLM_EVAL_API_KEY": "", "LITELLM_DEV_API_KEY": "",

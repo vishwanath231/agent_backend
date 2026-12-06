@@ -44,6 +44,7 @@ refused profile. At start-up the API logs the effective profile (`configuration 
 | `COOKIE_SECURE` | false (cookies over HTTPS only) |
 | `SESSION_TTL_HOURS` | over 12 (re-authentication at least every 12 hours, OWASP ASVS 3.3.2) |
 | `SEED_DEMO_DATA` / `DEMO_PASSWORD` | true / set (demo users and their shared password are fixture credentials) |
+| `DEMO_LOGIN_EMAIL` | set (passwordless demo sign-in, `POST /api/v1/auth/demo-login`; also refused per request in these profiles) |
 | `LLM_MODE` | not `gateway` (mock mode returns fixture extractions, not model output) |
 | `CORS_ORIGINS` | any origin that is not https (normally empty: the console is same-origin) |
 | `DATABASE_URL` | a database whose name ends in `_test` |
@@ -82,6 +83,22 @@ roles or databases, may CREATE in an application schema, owns application tables
 | `WORKER_SHUTDOWN_GRACE_S` | 20 | graceful shutdown wait for tasks in progress |
 | `MASTER_DATA_STANDALONE` | false | standalone master-data rules in development/demo (always on in pilot/production): only active, application-maintained master records; missing or stale data is unavailable (docs/operations/master-data.md) |
 | `FORWARDED_ALLOW_IPS` (uvicorn) | 127.0.0.1 in the image | proxies trusted for `X-Forwarded-For`; was `*` |
+| `DEMO_LOGIN_EMAIL` | empty (off) | development/test/demo only (PROPOSED): the e-mail of ONE existing account the console signs in to without a password. See below |
+
+**Demo sign-in (`DEMO_LOGIN_EMAIL`).** `GET /api/v1/auth/demo` tells the console whether demo sign-in is offered and for
+which account (e-mail and display name only). `POST /api/v1/auth/demo-login` with `{"email": ...}` opens an ordinary
+server-side session (the same session row, HttpOnly `sid` cookie, CSRF cookie, TTL and `auth.login` audit entry as a
+password sign-in; the audit details carry `"method": "demo"`). Safeguards:
+- refused at start-up in pilot/production (table above) and again on every request there;
+- only the configured account: the e-mail in the request must match it, and the account must exist in the database, be
+  active and not be locked at that moment (re-checked on every call; a deactivated account turns the feature off);
+- no password is read, compared, returned or stored anywhere (the password hash is not touched);
+- `Content-Type: application/json` is required, so another site cannot sign a visitor in (login CSRF); rate-limited
+  like `/login` (`LOGIN_RATE_PER_MIN` per client address).
+
+The console fills the e-mail field with that account and signs in automatically. After a user chooses **Sign out** it
+stops doing so on that device (also after a reload and in other tabs). The password form stays, plus a "Continue as demo
+account" button, until the next demo sign-in.
 
 ## 4. Where secrets live
 

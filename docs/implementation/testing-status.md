@@ -22,6 +22,14 @@ production: revision agents-00010-2wf, 100 % traffic, all three containers on 20
   production not exercised (needs the owner's sign-in).
 note: the earlier image 20261206-131010 (revision agents-00009, 13:14 IST) was built from the working trees mid-change and
   carried an unverified intermediate Agent Flow; agents-00010 replaces it.
+follow-up (frontend only): a tab still running agents-00009 failed on /login with "Failed to fetch dynamically imported
+  module" (its login chunk is not in the new image; reload fixed it). Added src/app/errors/stale-chunk.ts: on Vite's
+  vite:preloadError the console reloads once (at most once a minute, no loop) and the router error screen says a new
+  version is available. vitest 19 files / 242 passed, build + verify:dist pass; browser check on a production build:
+  missing chunk -> exactly one automatic reload, then the new-version screen; chunk present -> sign-in, no reload.
+  Released: tag 20261206-141024, plan = image tags + the known volume ordering diff, migrate agents-migrate-7z9m8
+  succeeded (no-op), revision agents-00011-pt4 100 %, startup complete, no ERROR lines, /readyz 200, flow catalog
+  signed out 401, live entry contains the recovery code. Protects tabs opened from this revision on.
 ```
 
 ## Sign-in page and Approvals start page (frontend only): 06-Dec-2026

@@ -133,6 +133,10 @@ class Settings(BaseSettings):
     # Load the Chapter 13 demo users and fixture master data at start-up (idempotent). Never in production.
     seed_demo_data: bool = False
     demo_password: str = Field("", description="Password for seeded demo users; required for demo seeding outside tests")
+    # Passwordless sign-in to ONE existing account (POST /api/v1/auth/demo-login): its e-mail, e.g. a seeded demo user.
+    # Empty = off. development/test/demo only: refused at start-up in pilot/production, and refused per request there too.
+    # The account must exist, be active and not locked at the moment of sign-in; no password is read or returned.
+    demo_login_email: str = Field("", description="E-mail of the existing account the console signs in without a password (non-live only)")
 
     @property
     def is_dev(self) -> bool:
@@ -266,6 +270,8 @@ def validate_profile(s: Settings) -> list[tuple[str, str, str]]:
         err("SEED_DEMO_DATA", "must be false: demo users and fixture records are not business data")
     if s.demo_password:
         err("DEMO_PASSWORD", "must be empty: it is the shared password of the seeded demo users (a fixture credential)")
+    if s.demo_login_email.strip():
+        err("DEMO_LOGIN_EMAIL", "must be empty: passwordless demo sign-in is for development/test/demo profiles only")
     if s.llm_mode != "gateway":
         err("LLM_MODE", "must be gateway: mock mode answers with fixture extractions, not with the model")
     for o in origins:
@@ -333,6 +339,7 @@ def summary(s: Settings) -> dict:
         "secret_key": f"{'set' if s.secret_key else 'empty'} ({len(s.secret_key)} chars)",
         "cookie_secure": s.cookie_secure, "session_ttl_hours": s.session_ttl_hours, "cors_origins": s.cors_origins,
         "seed_demo_data": s.seed_demo_data, "demo_password": present(s.demo_password),
+        "demo_login_email": s.demo_login_email.strip() or None,
         "llm_mode": s.llm_mode, "llm_runtime": s.llm_runtime, "litellm_base_url": s.litellm_base_url,
         "agent_keys": {"sales": present(s.litellm_sales_api_key), "procurement": present(s.litellm_procurement_api_key)},
         "mail_mode": s.mail_mode, "outbound_adapter": sends, "allow_external_send": s.allow_external_send,

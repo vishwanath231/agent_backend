@@ -21,7 +21,7 @@ def live(**over) -> Settings:
     """A configuration that the production profile accepts; each test changes one thing."""
     base = dict(app_env="production", secret_key=GOOD_SECRET, database_url="postgresql+psycopg://agents_app:x@127.0.0.1:5432/manufacturing_agents",
                 migration_database_url="", test_database_url="", cookie_secure=True, cors_origins="", seed_demo_data=False,
-                demo_password="", llm_mode="gateway", llm_provider="", litellm_sales_api_key="k1", litellm_procurement_api_key="k2",
+                demo_password="", demo_login_email="", llm_mode="gateway", llm_provider="", litellm_sales_api_key="k1", litellm_procurement_api_key="k2",
                 mail_mode="simulator", allow_external_send=False, outlook_enabled=False, erp_mode="fixture",
                 allow_simulated_integrations=True, session_ttl_hours=12, metrics_token="m" * 40, mail_allowed_recipients="")
     base.update(over)
@@ -47,6 +47,7 @@ def test_valid_production_and_pilot_profiles_are_accepted():
     ({"cookie_secure": False}, "COOKIE_SECURE"),
     ({"seed_demo_data": True}, "SEED_DEMO_DATA"),
     ({"demo_password": "shared-demo-pw"}, "DEMO_PASSWORD"),
+    ({"demo_login_email": "admin@company.example"}, "DEMO_LOGIN_EMAIL"),  # passwordless sign-in
     ({"llm_mode": "mock"}, "LLM_MODE"),
     ({"cors_origins": "http://console.company.example"}, "CORS_ORIGINS"),
     ({"cors_origins": "*"}, "CORS_ORIGINS"),
@@ -96,7 +97,8 @@ def test_configuration_check_cli_reports_without_secret_values(monkeypatch, caps
 
 
 # ------------------------------------------------------------------ authentication and authorisation
-PUBLIC = {"/api/v1/auth/login"}
+# /auth/demo and /auth/demo-login answer only in non-live profiles with DEMO_LOGIN_EMAIL set (tests/test_demo_login.py)
+PUBLIC = {"/api/v1/auth/login", "/api/v1/auth/demo", "/api/v1/auth/demo-login"}
 
 
 def _depends_on(dependant, fn) -> bool:

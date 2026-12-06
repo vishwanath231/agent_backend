@@ -1,6 +1,7 @@
-"""API-01 login, API-02 me, logout."""
+"""API-01 login, API-02 me, logout; demo sign-in for non-live profiles (DEMO_LOGIN_EMAIL)."""
 from __future__ import annotations
 
+import logging
 import secrets
 from datetime import timedelta
 
@@ -19,12 +20,18 @@ from app.db import get_db
 from app.models.platform import User, UserSession
 from app.platform import audit
 
+log = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 
 
 class LoginIn(BaseModel):
     email: str
     password: str
+
+
+class DemoLoginIn(BaseModel):
+    email: str  # must be the configured demo account's e-mail (the one GET /auth/demo returned)
 
 
 def _me(u: User) -> dict:
@@ -57,14 +64,65 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
         db.commit()
         raise Unauthorized("invalid credentials")
     u.failed_logins = 0
+    return _open_session(db, u, ip, response, {})
+
+
+def _open_session(db: Session, u: User, ip: str, response: Response, audit_details: dict) -> dict:
+    """Start a server-side session for an authenticated user: the single path every sign-in method uses (session row
+    keyed by the SHA-256 of the token, HttpOnly session cookie, CSRF double-submit cookie, TTL, audit)."""
+    s = get_settings()
     raw, tid = new_token()
     csrf = secrets.token_urlsafe(24)
     db.add(UserSession(id=tid, user_id=u.id, csrf_token=csrf, expires_at=now() + timedelta(hours=s.session_ttl_hours), ip=ip))
-    audit.record(db, u.id, "auth.login", "user", u.id, {}, ip=ip)
+    audit.record(db, u.id, "auth.login", "user", u.id, audit_details, ip=ip)
     db.commit()
     response.set_cookie("sid", raw, httponly=True, samesite="lax", secure=s.cookie_secure, max_age=s.session_ttl_hours * 3600)
     response.set_cookie("csrf", csrf, httponly=False, samesite="lax", secure=s.cookie_secure, max_age=s.session_ttl_hours * 3600)
     return {"user": _me(u), "csrf_token": csrf}
+
+
+# ------------------------------------------------------------------ demo sign-in (development/test/demo only)
+def _demo_account(db: Session) -> User | None:
+    """The account DEMO_LOGIN_EMAIL names, if demo sign-in is allowed in this profile and that account can sign in now
+    (exists in the database, active, not locked). Never in pilot/production: validate_profile refuses the setting
+    there, and this check refuses it again per request. Reads no password."""
+    s = get_settings()
+    email = s.demo_login_email.strip().lower()
+    if not email or s.is_live:
+        return None
+    u = db.execute(select(User).where(User.email == email)).scalar_one_or_none()
+    if u is None or not u.active:
+        log.warning("DEMO_LOGIN_EMAIL names %s, which is %s: demo sign-in is off", email, "not an account" if u is None else "inactive")
+        return None
+    if u.locked_until and aware(u.locked_until) > now():
+        return None  # locked after failed password attempts: the lock applies to every sign-in method
+    return u
+
+
+@router.get("/demo")
+def demo_account(db: Session = Depends(get_db)):
+    """Whether this environment offers demo sign-in, and for which account (e-mail and display name only)."""
+    u = _demo_account(db)
+    return {"enabled": True, "email": u.email, "name": u.name} if u else {"enabled": False}
+
+
+@router.post("/demo-login")
+def demo_login(body: DemoLoginIn, request: Request, response: Response, db: Session = Depends(get_db)):
+    """Sign in to the configured demo account without a password, through the same session flow as /login.
+
+    Only the one account DEMO_LOGIN_EMAIL names, re-checked against the database on every call, and never in a live
+    profile. The JSON content type is required: a cross-site form (urlencoded, multipart, text/plain) cannot send it,
+    so another site cannot sign a visitor's browser in to the demo account (login CSRF)."""
+    s = get_settings()
+    ip = request.client.host if request.client else "?"
+    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+        raise AppError("demo sign-in needs a JSON request", code="UNSUPPORTED_MEDIA_TYPE", status=415)
+    if not limiter.allow(f"demo-login|{ip}", s.login_rate_per_min):
+        raise AppError("too many login attempts", code="RATE_LIMITED", status=429)
+    u = _demo_account(db)
+    if u is None or u.email.lower() != body.email.lower().strip():
+        raise AppError("demo sign-in is not available", code="DEMO_LOGIN_UNAVAILABLE", status=404)
+    return _open_session(db, u, ip, response, {"method": "demo"})
 
 
 @router.post("/logout")
