@@ -2,6 +2,34 @@
 
 Only results that were actually executed are recorded here.
 
+## Administrator full access (ADR-025): 06-Dec-2026
+Project-owner decision: `platform_admin` holds every permission and decides every approval type, at every stage, also on its
+own requests. Uncommitted working tree on `master` (backend + frontend). 0 tokens, test DB, mail simulator.
+```
+backend targeted (17 files, _test DB at 0018): 278 passed / 0 failed (18.5 min)
+  new tests/test_admin_authority.py 51: every approval type x band (AP-QUO-SEND, AP-DISC, AP-DEL-COMMIT, AP-RFQ-SEND,
+  AP-SUP-SELECT, AP-PO-ISSUE incl. two-stage B3, AP-FUP-SEND, AP-SUP-FUP-SEND) approved by the admin at every stage on its
+  own request, one audit event per stage, basis "admin"; reject at a later stage; nothing auto-approved; other roles keep
+  NOT_APPROVER / SELF_APPROVAL / one-person-one-stage; API: admin edits, requests, approves and sends its own follow-up
+  (sent once), approves and sends a supplier reminder, approves an RFQ send; SQ-0 still refuses the admin
+  (QUOTE_NEEDS_REVIEW); supplier review needs evidence for the admin too (EVIDENCE_REQUIRED); all 12 master-data types
+  exported, purged and re-imported by the admin, create/edit/deactivate with history; Finance fields visible; /auth/me
+  lists every permission; unauthenticated 401, operator/auditor/sales 403
+  re-run: admin_authority, audit_access, failure_paths, followup_authorisation, master_data, operations_and_admin, outlook,
+  policy_management, production_hardening, send_window, sla, supplier_followups, uat_acceptance, sq0_guard,
+  sq0_resolution, xwf01_scenario, uat_controls
+  (an earlier full-suite run on the first part of this change reached ~50 % with 0 failures before it was stopped)
+ruff app tests scripts: clean
+frontend: lint clean; typecheck clean; vitest 16 files / 213 passed
+playwright mock (installed Chrome): navigation + followups + chapter13: 52 passed / 0 failed (admin approves a Sales Head
+  approval and its own supplier reminder in the console); earlier run incl. a11y + page-help: 135 passed / 1 skipped
+images built and tested locally: tag 20261206-113004; deployed by the owner as tag 20261206-113900 (same working tree)
+production: revision agents-00007-lv2, 100 % traffic; migrate job succeeded (no-op at 0018); start-up clean (production
+  profile, workers=2, scheduler on); /api/v1/auth/me signed out = 401; ops check WARNING TASKS_FAILED = the known
+  budget-test task only. Live admin approval in production not exercised (needs the owner's sign-in).
+```
+Full backend suite not re-run in full (owner instruction: targeted tests only).
+
 ## 15-day production run preparation: 06-Dec-2026
 Branch `feat/ops-check-job` (backend) + gcp-infra `feat/15-day-minimum-cost`. No cloud resource created, 0 tokens.
 ```
