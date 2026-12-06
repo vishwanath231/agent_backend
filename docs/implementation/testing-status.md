@@ -2,6 +2,40 @@
 
 Only results that were actually executed are recorded here.
 
+## Sign-in page and Approvals start page (frontend only): 06-Dec-2026
+Owner request: approval queue at `/approvals` is the start page after sign-in and for `/`; sign-in page with account-type
+cards (administrator first, selected, "Full Access"), password-manager autofill. No backend or schema change. 0 tokens.
+```
+frontend: lint clean; typecheck clean; vitest 17 files / 219 passed (new src/constants/roles.test.ts: start page per role,
+  ?next= allow-list, account types = configured roles, no emails/passwords)
+build + verify:dist: pass, no mock code; login chunk 15.9 kB (5.7 kB gzip); no demo emails or password literals in dist
+playwright mock (installed Chrome): auth + a11y + sla + navigation + page-help: 129 passed / 1 skipped / 6 failed on the
+  first run (new test locator matched the breadcrumb as well as the sidebar; fixed); re-run of auth + login/approvals a11y
+  on the final code: 22 passed / 0 failed. Covers: every role with approvals.read lands on /approvals with Approvals
+  highlighted; Stores lands on /procurement; / and /platform/approvals?tab=pending -> /approvals; detail deep link kept;
+  a deep link the role cannot open and //evil.example are not followed; autofilled values without input events sign in
+  with one click and with Enter (both fail without the fix); masked password + toggle; wrong password error; remembered
+  email only (no password), forgotten on untick; axe WCAG 2.1 AA on the sign-in page in light and dark
+images: tag 20261206-122837 (built from the working tree, pushed); terraform plan 0 add / 4 change / 0 destroy (image tags
+  + the known volume ordering diff); migrate job agents-migrate-jjxkx succeeded (no-op)
+production: revision agents-00008-599, 100 % traffic; start-up clean (production profile, workers=2, scheduler on, /readyz
+  200); no ERROR lines; signed-out checks on the live URL 15/15 pass (11 account types, administrator first and selected,
+  Full Access, autocomplete username/current-password, masked + toggle, no demo content, scripts free of credentials,
+  / -> /login, /approvals -> /login?next=%2Fapprovals, /api/v1/auth/me = 401). Signed-in redirect in production not
+  exercised (needs the owner's sign-in).
+follow-up 13:14 IST (owner report: choosing Administrator filled nothing): a card now fills on click, tap, Enter or Space,
+  also when it is already selected; it asks the browser's password manager (Credential Management API) for the saved
+  sign-in and fills email + masked password (one click signs in); else the email remembered for that account type on this
+  device (opt-in), else (demo builds only) the demo email; with nothing saved it says how to save one. No password is held
+  by the page. Built from a clean snapshot (git HEAD + this change only) because another session was editing the same
+  working tree (agent-flow feature, new dependencies, app/api/flow.py, app/main.py); that work is NOT deployed. Snapshot:
+  lint, typecheck clean; vitest 17 files / 219 passed; build + verify:dist pass; playwright auth 23 passed / 0 failed,
+  auth + login/approvals a11y 26 passed / 1 failed before the focus fix (focus taken back by the card click), then 23/23.
+  Images 20261206-131010 (backend from git HEAD, which also drops two unused flow modules that the 122837 image had
+  picked up from the working tree, never imported; litellm/dbinit re-tagged unchanged); plan 0/4/0; migrate
+  agents-migrate-fgt86 succeeded (no-op); revision agents-00009-gqh 100 %; start-up clean; live signed-out checks 16/16.
+```
+
 ## Administrator full access (ADR-025): 06-Dec-2026
 Project-owner decision: `platform_admin` holds every permission and decides every approval type, at every stage, also on its
 own requests. Uncommitted working tree on `master` (backend + frontend). 0 tokens, test DB, mail simulator.

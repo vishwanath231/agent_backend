@@ -169,3 +169,18 @@ Interim policies are unchanged:
 - SLA uses only the WF-01 §2.4 targets.
 - Send-window enforcement is off.
 - All owner UAT is PENDING.
+
+## Agent Flow visualisation (PROPOSED-AGENT-FLOW, 06-Dec-2026)
+Read-only observability of the agents, restricted interfaces, skills, tools and workflows as implemented. No migration, no
+business-behaviour change, no new framework (no LangGraph, no graph database, no second workflow engine).
+
+| Item | Status | Notes |
+|---|---|---|
+| `GET /api/v1/flow/catalog` (`agents.read`) | TESTED | Derived from the code: agent / capability / workflow / tool / skill registries plus a static reading (AST) of each capability and workflow step (enqueues through `runtime.enqueue`, events, workflow starts, signals, approvals, external sends, notifications). Labels in `app/platform/flow_labels.py`. Approval roles only with `policies.read`. Per-request stats and availability; TL-PR-14 (ERP) not available: ERP not applicable |
+| `GET /api/v1/flow/execution?workflow_id= \| task_id=` (`agents.read`) | TESTED | Persisted records only: step log, tasks with tool calls, skill executions and LLM usage (tokens, cost as recorded, models), approvals (no amounts, package or decisions), events (no payload). Trace capped at 300 tasks |
+| Console screen `/platform/agent-flow` + Flow / Execution flow tabs | TESTED (unit, axe) / owner UAT PENDING | agent-frontend; diagram library lazy-loaded |
+
+Gaps the catalog shows as they are (not fixed here, no behaviour change requested):
+- WF-02 `po_revise` waits for `po.revised`, but no code path signals it: a rejected PO can only resume through a console action that does not exist yet.
+- The `order.confirmed` subscriber sends the signal `demand.confirmed`, but no workflow waits on that signal.
+- Several allowlisted tools have no caller (shown as "allowlisted only").
