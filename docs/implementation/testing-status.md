@@ -2,6 +2,21 @@
 
 Only results that were actually executed are recorded here.
 
+## Agent Flow visualisation (PROPOSED-AGENT-FLOW): 06-Dec-2026
+Read-only `GET /api/v1/flow/catalog` and `GET /api/v1/flow/execution` plus the console's Agent Flow screen. No migration,
+no business-behaviour change. 0 tokens (LLM_MODE=mock).
+```
+backend: ruff clean; tests/test_flow_catalog.py 15 passed (registries complete, assistants vs restricted interfaces,
+  related agents both directions, every reference exists, WF-01 / WF-02 branches and resume sources incl. the po.revised
+  gap, events and subscriptions, no false enqueues, tool classification, labels current, cross-agent handoffs real,
+  agents.read required, roles hidden without policies.read, Chapter 13 execution without forbidden keys, validation)
+full suite after the last change: 529 passed, 75 skipped, 0 failed (25 min 34 s)
+frontend: npm run check pass (lint, typecheck, vitest 18 files / 240 passed, build, verify:dist); axe 2/2 on the new screen;
+  sign-in path +0.45 KiB gzip vs a control build without the change; diagram library only in lazy chunks
+terraform plan before release: 0 add / 1 change / 0 destroy = the known Cloud Run volume ordering diff only
+images: tag 20261206-135209 (built from the working trees)
+```
+
 ## Sign-in page and Approvals start page (frontend only): 06-Dec-2026
 Owner request: approval queue at `/approvals` is the start page after sign-in and for `/`; sign-in page with account-type
 cards (administrator first, selected, "Full Access"), password-manager autofill. No backend or schema change. 0 tokens.
