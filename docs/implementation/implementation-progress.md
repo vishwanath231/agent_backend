@@ -8,6 +8,7 @@ The application runs end to end: backend API with workers and scheduler, AG-02 a
 ## Component status
 | Component | Status | Notes |
 |---|---|---|
+| Demo sign-in `DEMO_LOGIN_EMAIL` (PROPOSED, 06-Dec-2026): passwordless sign-in to one configured account, non-live profiles only; public demo service (gcp-infra-prod `demo.tf`, APP_ENV=demo, own database) | TESTED | Refused at start-up and per request in pilot/production; `docs/operations/environment-profiles.md`; results in testing-status.md |
 | Core (config, money, time, errors, logging, security) | TESTED | |
 | Database architecture (ADR-014): 54 tables in 9 schemas of `manufacturing_agents`, Alembic `0001_schemas`…`0010_llm_gateway_attribution` | TESTED | `app.migrate upgrade/current/heads/check` executed; drift test; base↔head cycle test; `verify_database.py` 16/16; docs in `docs/database/` |
 | Least-privilege roles (`agents_migrator`, `agents_app`, `agents_readonly`), append-only audit log + snapshots | TESTED | Init script ran on a fresh volume; 13 privilege probes as `agents_app`; trigger blocks owner too; compose keeps other roles' secrets out of the app container |

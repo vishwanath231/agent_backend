@@ -2,6 +2,40 @@
 
 Only results that were actually executed are recorded here.
 
+## Demo sign-in (PROPOSED) and the public demo deployment: 06-Dec-2026
+`DEMO_LOGIN_EMAIL` (development/test/demo only): `GET /api/v1/auth/demo`, `POST /api/v1/auth/demo-login`, the same
+session flow as `/login` (`_open_session`). The console fills the email field and signs in automatically, pausing after Sign out. Sign-in page:
+no Stores, Quality, Agent Operator or Auditor card (those users sign in with the form). No migration. 0 tokens.
+```
+backend: ruff clean; tests/test_demo_login.py 15 passed (off by default; account and name from the database, no
+  secret in the response; ordinary session: /me, CSRF on mutations, logout; audit auth.login {"method": "demo"};
+  only the configured account; case-insensitive; missing / inactive / locked account refused; expired lock ignored;
+  refused per request in pilot and production; text/plain, form and missing content types refused (login CSRF);
+  rate-limited; password login unchanged); test_production_hardening.py: DEMO_LOGIN_EMAIL refused in live profiles,
+  the two routes listed as PUBLIC (every other route still needs a session and CSRF)
+full suite: 546 passed, 0 failed (22 min 34 s)
+frontend: npm run check pass (lint, typecheck, vitest 21 files / 250 passed, build, verify:dist); new
+  login-page.test.tsx (6) and login-page.cards.test.tsx (2); e2e auth.mock.spec.ts 22/22 and axe on /login 2/2
+  (Chrome, E2E_MOCK_URL :5182)
+local, real database (second API on :8010 with DEMO_LOGIN_EMAIL, workers off): automatic sign-in as
+  admin@company.example; after Sign out + reload no sign-in, email filled, password form + demo button; wrong
+  password for another account refused by /login; demo button signs in again
+release: tag 20261206-161057 (built from the working trees). Production: plan = image tags + the known volume
+  ordering diff; migrate agents-migrate-v6c4j succeeded (no-op); revision agents-00013-58l 100 %, startup complete,
+  no ERROR lines; /readyz 200; /api/v1/auth/demo {"enabled":false}; POST /auth/demo-login 404 DEMO_LOGIN_UNAVAILABLE
+public demo (gcp-infra-prod demo.tf, owner decision 06-Dec-2026): 48 demo-only resources added, 0 production resources
+  changed or destroyed by it (own Cloud SQL agents-demo-pg db-f1-micro, bucket, service accounts, agents-demo-*
+  secrets); agents-demo-dbinit-h7xsp and agents-demo-migrate-d2kvl succeeded; revision agents-demo-00001-v6z,
+  seeded 178 rows, no ERROR lines. Browser: https://agents-demo-hcnt2ze6ia-el.a.run.app opens /approvals signed in as
+  admin@company.example (env demo, mail simulator, LLM mock, HttpOnly session cookie); after Sign out: /login, 7 cards,
+  email filled, demo button, no automatic sign-in
+public demo removed the same day (owner decision: production only): demo_enabled = false, saved plan = 48 demo
+  resources destroyed + the known production volume ordering diff, applied as reviewed (0 added, 1 changed,
+  48 destroyed). Afterwards: Cloud Run services = agents only; jobs = agents-dbinit/-migrate/-ops-check; Cloud SQL =
+  agents-pg only; no agents-demo-* secret, service account or bucket; demo URL 404; production /readyz 200,
+  revision agents-00013-58l 100 %. The app's demo sign-in code stays (off in production; development only)
+```
+
 ## Agent Flow visualisation (PROPOSED-AGENT-FLOW): 06-Dec-2026
 Read-only `GET /api/v1/flow/catalog` and `GET /api/v1/flow/execution` plus the console's Agent Flow screen. No migration,
 no business-behaviour change. 0 tokens (LLM_MODE=mock).
