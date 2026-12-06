@@ -8,3 +8,5 @@ node_modules/
 *.log
 .claude/settings.local.json
 .playwright-mcp/
+.env.*
+!.env.example
