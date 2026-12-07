@@ -292,9 +292,16 @@ def list_events(event_type: str | None = None, user: User = Depends(require("age
 
 
 @router.get("/stream")
-async def stream(request: Request, user: User = Depends(current_user)):
-    """API-67 SSE: new notifications for this user/roles and a heartbeat; RBAC applied per user."""
+async def stream(request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """API-67 SSE: new notifications for this user/roles and a heartbeat; RBAC applied per user.
+
+    The request session (the same one current_user used) is closed before streaming starts. FastAPI runs a yield
+    dependency's cleanup only after the response ends, so without this every open console tab held one pooled
+    connection ('idle in transaction') for its whole life. With production's pool (4 + 2) a few tabs plus the workers
+    exhausted it: requests waited 30 s (QueuePool timeout), pages stayed empty after sign-in and the liveness probe
+    failed (production 07-Dec-2026). Each poll below uses its own short session."""
     uid, roles = user.id, list(user.roles)
+    db.close()
 
     async def gen():
         last_id = 0

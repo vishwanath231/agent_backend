@@ -2,6 +2,24 @@
 
 Only results that were actually executed are recorded here.
 
+## SSE stream held a DB connection per open tab (deployed 07-Dec-2026 15:33 IST, revision agents-00020-ggh, images 20261207-153021)
+Production symptom: after sign-in pages stayed empty until a reload. Logs: `QueuePool limit of size 4 overflow 2 reached,
+connection timed out, timeout 30.00`, 503s, liveness probe failures and instance restarts (10:46 and 15:13 IST).
+pg_stat_activity: 4 `agents_app` connections "idle in transaction" for 3-12 min, last query the users lookup of
+`current_user`. Cause: `/api/v1/stream` authenticated through `get_db`; FastAPI 0.165 closes a yield dependency only
+after a StreamingResponse ends, so every open console tab held one of the 6 pooled connections. Fix: the stream closes
+the request session before streaming (`db.close()`; `Depends(current_user)` kept); `/healthz` is `async` so liveness no
+longer waits behind requests blocked on the pool.
+```
+tests/test_stream_pool.py → 4 passed; test_stream_releases_the_request_session_before_streaming fails without the fix
+test_production_hardening route checks (every /api route requires a session; 401/CSRF on every route) → passed
+16 auth/health/notification test files (first variant of the fix) → 288 passed, 2 failed: the known time-of-day master
+  data import test, and test_every_api_route_requires_a_session (first variant dropped Depends(current_user); replaced
+  by the db.close() variant, which passes it)
+ruff → clean. Release: plan 0 add / 4 change / 0 destroy (image tags only); agents-migrate-gsgz2 run; /readyz 200;
+  no ERROR / QueuePool / probe failure on agents-00020-ggh
+```
+
 ## SQ-0: replies quoting our own RFQ no longer blocked (deployed 07-Dec-2026 10:20 IST, revision agents-00019-j6f, images 20261207-101910)
 Production defect: every supplier reply to an RFQ was set to `conflict` with CHARGE_UNCLASSIFIED on the RFQ's own quoted
 line ("> Please state unit price, freight, taxes, other charges, delivery lead"), SQ-2026-0002…0007. Fix in

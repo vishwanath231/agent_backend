@@ -195,7 +195,7 @@ def create_app() -> FastAPI:
         app.include_router(r)
 
     @app.get("/healthz")
-    def healthz():
+    async def healthz():  # event loop, not the thread pool: liveness must not wait behind requests blocked on the DB pool
         return {"status": "ok"}
 
     @app.get("/readyz")
