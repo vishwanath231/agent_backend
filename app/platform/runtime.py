@@ -296,6 +296,10 @@ class WorkerPool:
     def alive(self) -> int:
         return sum(1 for th in self._threads if th.is_alive())
 
+    def busy(self) -> int:
+        """Workers running a task right now (the tick endpoint holds CPU until this is 0)."""
+        return sum(1 for t in list(self.current.values()) if t)
+
     def stop(self, grace_s: float = 5) -> list[str]:
         """Graceful shutdown: claim nothing new, wait up to grace_s for the tasks in progress. Returns the ids of tasks
         still running; they keep their lease and JOB-12 re-queues them when it expires (execution keys make the

@@ -303,22 +303,30 @@ async def stream(request: Request, user: User = Depends(current_user), db: Sessi
     uid, roles = user.id, list(user.roles)
     db.close()
 
+    from app.platform import presence
+
     async def gen():
-        last_id = 0
-        with SessionLocal() as db:
-            last_id = db.execute(select(func.max(Notification.id))).scalar() or 0
-        while True:
-            if await request.is_disconnected():
-                break
+        # An open stream = a connected console (MAIL_POLL_REQUIRES_PRESENCE gates the Outlook poll on it). The finally
+        # also runs when the client goes away and the server cancels the generator.
+        presence.opened()
+        try:
+            last_id = 0
             with SessionLocal() as db:
-                q = select(Notification).where(Notification.id > last_id, or_(Notification.user_id == uid, Notification.role.in_(roles)))
-                for n in db.execute(q.order_by(Notification.id)).scalars():
-                    last_id = max(last_id, n.id)
-                    yield f"event: notification\ndata: {json.dumps(row(n))}\n\n"
-                mx = db.execute(select(func.max(Notification.id))).scalar() or 0
-                last_id = max(last_id, mx)
-            yield f"event: heartbeat\ndata: {json.dumps({'at': now().isoformat()})}\n\n"
-            await asyncio.sleep(3)
+                last_id = db.execute(select(func.max(Notification.id))).scalar() or 0
+            while True:
+                if await request.is_disconnected():
+                    break
+                with SessionLocal() as db:
+                    q = select(Notification).where(Notification.id > last_id, or_(Notification.user_id == uid, Notification.role.in_(roles)))
+                    for n in db.execute(q.order_by(Notification.id)).scalars():
+                        last_id = max(last_id, n.id)
+                        yield f"event: notification\ndata: {json.dumps(row(n))}\n\n"
+                    mx = db.execute(select(func.max(Notification.id))).scalar() or 0
+                    last_id = max(last_id, mx)
+                yield f"event: heartbeat\ndata: {json.dumps({'at': now().isoformat()})}\n\n"
+                await asyncio.sleep(3)
+        finally:
+            presence.closed()
 
     return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 

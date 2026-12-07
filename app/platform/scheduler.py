@@ -5,6 +5,7 @@ import logging
 import os
 import socket
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
@@ -229,6 +230,16 @@ JOBS = [
 # JOB-09 (retrieval index refresh) is not built: similar-quote retrieval SA-FR-31 is P3/PROPOSED.
 
 
+def _gated(job: Job) -> bool:
+    """True = skip the job this pass. JOB-01 waits for a connected console when MAIL_POLL_REQUIRES_PRESENCE is on
+    (the scheduler loop only: a manual run is never gated). It is due as usual again once someone connects."""
+    if job.id != "JOB-01" or not get_settings().mail_poll_requires_presence:
+        return False
+    from app.platform import presence
+
+    return presence.count() == 0
+
+
 def _due(job: Job, lock: JobLock | None) -> bool:
     last = aware(lock.last_run_at) if lock and lock.last_run_at else None
     if job.every_s:
@@ -274,15 +285,29 @@ class Scheduler:
     def __init__(self, tick_s: float = 15):
         self.tick_s = tick_s
         self._stop = threading.Event()
+        self._wake = threading.Event()
         self._th: threading.Thread | None = None
+        # time.monotonic() at which the most recently COMPLETED pass started (-inf = none yet)
+        self.last_pass_started = float("-inf")
 
     def start(self) -> None:
         self._th = threading.Thread(target=self._loop, daemon=True, name="scheduler")
         self._th.start()
 
+    def poke(self) -> float:
+        """Start a pass now instead of at the next tick. Returns a mark for pass_done_since()."""
+        mark = time.monotonic()
+        self._wake.set()
+        return mark
+
+    def pass_done_since(self, mark: float) -> bool:
+        """True once a pass that started at or after `mark` has completed (every due job of that pass has run)."""
+        return self.last_pass_started >= mark
+
     def stop(self, timeout_s: float = 10) -> None:
         """Stop after the job that is running (if any); a job cut short keeps its lock for at most 10 minutes."""
         self._stop.set()
+        self._wake.set()
         if self._th:
             self._th.join(timeout=timeout_s)
             if self._th.is_alive():
@@ -293,12 +318,17 @@ class Scheduler:
 
     def _loop(self) -> None:
         while not self._stop.is_set():
+            started = time.monotonic()
             for job in JOBS:
                 try:
+                    if _gated(job):
+                        continue
                     with SessionLocal() as db:
                         lock = db.get(JobLock, job.id)
                     if _due(job, lock):
                         run_job(job)
                 except Exception:  # noqa: BLE001
                     log.exception("scheduler error")
-            self._stop.wait(self.tick_s)
+            self.last_pass_started = started
+            self._wake.wait(self.tick_s)
+            self._wake.clear()  # a poke during the wait is consumed here; the next pass starts after it

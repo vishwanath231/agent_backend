@@ -99,6 +99,10 @@ def test_configuration_check_cli_reports_without_secret_values(monkeypatch, caps
 # ------------------------------------------------------------------ authentication and authorisation
 # /auth/demo and /auth/demo-login answer only in non-live profiles with DEMO_LOGIN_EMAIL set (tests/test_demo_login.py)
 PUBLIC = {"/api/v1/auth/login", "/api/v1/auth/demo", "/api/v1/auth/demo-login"}
+# Machine-to-machine routes with their own shared-secret header instead of a session. Each one must be listed here AND
+# proven to refuse a request without its token (404 while the token is unset, 401 for a wrong one):
+# /api/v1/internal/tick -> tests/test_request_based_cpu.py::test_tick_is_off_without_a_token / ..._refuses_a_wrong_...
+TOKEN_ROUTES = {"/api/v1/internal/tick"}
 
 
 def _depends_on(dependant, fn) -> bool:
@@ -122,7 +126,8 @@ def test_every_api_route_requires_a_session(app):
     """Unauthorised API access prevention: no /api route is reachable without a session, except login."""
     from app.api.deps import current_user
 
-    open_routes = [f"{sorted(r.methods)} {r.path}" for r in _api_routes(app) if r.path not in PUBLIC and not _depends_on(r.dependant, current_user)]
+    open_routes = [f"{sorted(r.methods)} {r.path}" for r in _api_routes(app)
+                   if r.path not in PUBLIC | TOKEN_ROUTES and not _depends_on(r.dependant, current_user)]
     assert open_routes == []
     assert len(_api_routes(app)) > 90
 
@@ -132,7 +137,7 @@ def test_unauthenticated_and_csrf_less_requests_are_refused_on_every_route(clien
     anon = TestClient(client.app)
     checked = 0
     for r in _api_routes(client.app):
-        if r.path in PUBLIC:
+        if r.path in PUBLIC | TOKEN_ROUTES:  # TOKEN_ROUTES: refusal without the token is tested with each route
             continue
         path = r.path
         for name in r.param_convertors:

@@ -266,6 +266,49 @@ def create_app() -> FastAPI:
                   f"app_audit_chain_last_verification {audit_ok}"]
         return "\n".join(lines) + "\n"
 
+    @app.post("/api/v1/internal/tick")
+    async def internal_tick(request: Request):
+        """Cloud Scheduler, every minute, with header "X-Tick-Token: <TICK_TOKEN>"; 404 while TICK_TOKEN is empty.
+
+        Under Cloud Run request-based CPU the in-process scheduler and workers only get CPU while a request is open.
+        This request wakes the scheduler, then stays open until a full pass has run (every due job) and the workers
+        have been idle for 3 s, at most TICK_MAX_S. It runs nothing itself, so a tick racing the scheduler's own
+        15 s loop cannot run a job twice (job locks), and an extra or missed tick changes timing only."""
+        import asyncio
+        import hmac
+        import time
+
+        from app.platform import presence
+
+        def problem(status: int, code: str, title: str) -> JSONResponse:
+            return JSONResponse({"type": "about:blank", "title": title, "status": status, "code": code,
+                                 "trace_id": trace_id_var.get()}, status_code=status, media_type="application/problem+json")
+
+        token = s.tick_token.get_secret_value()
+        if not token:
+            return problem(404, "NOT_FOUND", "not found")
+        if not hmac.compare_digest(request.headers.get("x-tick-token", "").encode(), token.encode()):
+            return problem(401, "UNAUTHORISED", "unauthorised")
+        pool, sched = getattr(request.app.state, "worker_pool", None), getattr(request.app.state, "scheduler", None)
+        start = time.monotonic()
+        mark = sched.poke() if sched else None
+        idle_s, timed_out = 0, True
+        while time.monotonic() - start < s.tick_max_s:
+            await asyncio.sleep(1)
+            if (mark is not None and not sched.pass_done_since(mark)) or (pool and pool.busy()):
+                idle_s = 0
+                continue
+            idle_s += 1
+            if idle_s >= 3:  # workers poll every 0.5 s: a task the pass enqueued has been claimed by now
+                timed_out = False
+                break
+        held = round(time.monotonic() - start, 1)
+        if timed_out:
+            log.warning("tick: still busy after %.0f s (scheduler pass or tasks in progress); the next tick continues", held)
+        return {"held_s": held, "timed_out": timed_out,
+                "scheduler_pass_done": bool(mark is not None and sched.pass_done_since(mark)),
+                "workers_busy": pool.busy() if pool else 0, "consoles_connected": presence.count()}
+
     def _llm_metric_lines() -> list[str]:
         """Model calls by agent/alias/model/status and failures by category (labels only; never prompt content)."""
         from sqlalchemy import func, select

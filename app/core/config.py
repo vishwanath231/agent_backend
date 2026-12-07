@@ -65,6 +65,10 @@ class Settings(BaseSettings):
     outlook_mail_folder: str = "inbox"  # well-known name (inbox) or the display name of a top-level folder
     outlook_inbound_mailbox: str = "sales"  # sales|purchase for new conversations; replies follow their thread
     outlook_poll_seconds: int = 60
+    # true = JOB-01 (Outlook poll) runs only while a signed-in console has its notification stream open in this process
+    # (Cloud Run request-based CPU: polling starts when someone opens the app and stops when the last one closes it).
+    # Needs the scheduler in the API process (RUN_SCHEDULER=true). Other jobs are unaffected.
+    mail_poll_requires_presence: bool = False
     frontend_url: str = "http://localhost:5173"  # where the OAuth callback returns the browser
 
     erp_mode: str = "fixture"  # fixture only: the live adapter is not implemented (DP-01/DP-02), so "live" is refused
@@ -129,6 +133,11 @@ class Settings(BaseSettings):
     max_request_bytes: int = 26 * 1024 * 1024
     # /metrics (Prometheus text) needs "Authorization: Bearer <token>" when set. It is never proxied by the console.
     metrics_token: SecretStr = SecretStr("")
+    # POST /api/v1/internal/tick (Cloud Scheduler, every minute) needs header "X-Tick-Token: <token>"; empty = endpoint
+    # off (404). Under request-based CPU the tick is what gives the in-process scheduler and workers CPU while nobody is
+    # connected: it wakes the scheduler, then holds the request open until a full pass ran and the workers are idle.
+    tick_token: SecretStr = SecretStr("")
+    tick_max_s: float = 240.0
 
     # Load the Chapter 13 demo users and fixture master data at start-up (idempotent). Never in production.
     seed_demo_data: bool = False
@@ -318,6 +327,12 @@ def validate_profile(s: Settings) -> list[tuple[str, str, str]]:
         warn("DATABASE_URL", f"no sslmode for the network host {host}: use sslmode=verify-full, or a private network/socket")
     if not s.metrics_token.get_secret_value():
         warn("METRICS_TOKEN", "empty: /metrics answers anyone who reaches the API port (the console never proxies it)")
+    if s.mail_poll_requires_presence and not s.run_scheduler:
+        warn("MAIL_POLL_REQUIRES_PRESENCE", "true with RUN_SCHEDULER=false: a separate scheduler process never sees a "
+             "connected console, so the Outlook poll never runs")
+    if s.mail_poll_requires_presence and not s.tick_token.get_secret_value():
+        warn("TICK_TOKEN", "empty with MAIL_POLL_REQUIRES_PRESENCE=true: under request-based CPU, scheduled jobs and "
+             "workers pause while nobody is connected unless something calls /api/v1/internal/tick")
     return out
 
 
@@ -348,6 +363,7 @@ def summary(s: Settings) -> dict:
         "outlook_enabled": s.outlook_enabled, "erp_mode": s.erp_mode, "allow_simulated_integrations": s.allow_simulated_integrations,
         "run_workers": s.run_workers, "worker_count": s.worker_count, "run_scheduler": s.run_scheduler,
         "metrics_token": present(s.metrics_token), "max_request_bytes": s.max_request_bytes,
+        "mail_poll_requires_presence": s.mail_poll_requires_presence, "tick_token": present(s.tick_token),
     }
 
 

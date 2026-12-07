@@ -2,6 +2,31 @@
 
 Only results that were actually executed are recorded here.
 
+## Request-based CPU: Outlook poll only while a console is open, tick for everything else (deployed 07-Dec-2026 ~20:55 IST, revision agents-00021-9qw, images 20261207-205213)
+Owner request (cost): Cloud Run request-based CPU; Outlook polled only while someone has the application open; nothing
+else affected. `MAIL_POLL_REQUIRES_PRESENCE` gates JOB-01 on open notification streams (`platform/presence.py`);
+`POST /api/v1/internal/tick` (header `X-Tick-Token`, Cloud Scheduler every minute) wakes the scheduler and holds CPU
+until a full pass ran and the workers are idle (max `TICK_MAX_S` = 240 s). Infra: gcp-infra-prod `app.tf`/`secrets.tf`/
+`terraform.tfvars` (`cpu_always_on = false`, Cloud Scheduler `agents-tick`, secret `agents-tick-token`).
+```
+tests/test_request_based_cpu.py → 11 passed (gate on/off, last console closes, other jobs never gated, scheduler pass
+  skips the gated poll and runs the rest, poke/pass marks, SSE stream counts presence, tick 404/401/holds/gives up,
+  config warnings)
+tests/test_production_hardening.py → passes after adding TOKEN_ROUTES (tick exempt from the session rule only because
+  its token refusal is tested); without it the two route-guard tests failed, as intended
+production_hardening + request_based_cpu + stream_pool → 56 passed; ruff → All checks passed
+Full suite (excl. gateway/live): 113 failed, 426 passed, 24 errors. Rerun of those 137 on the code WITHOUT this change:
+  135 fail identically (pre-existing, not investigated here); the other 2 were the route-guard tests fixed above.
+terraform validate → valid; terraform plan (current image tag) → 5 add, 3 change, 0 destroy: tick secret + IAM +
+  scheduler job; service cpu_idle=true on 3 containers + 2 backend env; MAIL_POLL_REQUIRES_PRESENCE on migrate and
+  ops-check jobs (shared profile). The /cloudsql volume re-ordering in the service diff also appears in earlier plans.
+Release: make release → agents-migrate-f4vxt completed; apply 4+1 added, 2+2 changed, 0 destroyed; agents-00021-9qw
+  ready, cpu-throttling=true; agents-tick ticks → 200 in ~3.0 s; tick without token → 401; no ERROR on the revision.
+Ops check agents-ops-check-zq7r6 (manual, after deploy): no SCHEDULER_DOWN / JOB_ERROR, queue runnable 0, expired
+  leases 0. Exit 2 from 24-h alerts: TASKS_FAILED 18, TASKS_BLOCKED 4, LLM_ERRORS (gateway_unavailable 5,
+  rate_limited 59), EXTERNAL_ACTION_FAILED 7 (not investigated here).
+```
+
 ## SSE stream held a DB connection per open tab (deployed 07-Dec-2026 15:33 IST, revision agents-00020-ggh, images 20261207-153021)
 Production symptom: after sign-in pages stayed empty until a reload. Logs: `QueuePool limit of size 4 overflow 2 reached,
 connection timed out, timeout 30.00`, 503s, liveness probe failures and instance restarts (10:46 and 15:13 IST).
