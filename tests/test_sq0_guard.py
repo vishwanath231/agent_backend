@@ -9,6 +9,7 @@ the live model returned in C2-R1 (R1-02 / R1-03), because the offline fixture ex
 """
 from __future__ import annotations
 
+import re
 from decimal import Decimal
 
 import pytest
@@ -161,6 +162,47 @@ def test_d5_unclassified_charges_are_not_ranked(login, lines):
 def test_d5_unquantified_freight_is_not_ranked(login):
     pe, pm, rfq = _open_rfq(login)
     q = _quote(pe, NILGIRI, rfq["id"], _with(("Freight", "Freight: extra at actuals"), ("GST", None), ("Total", None)))
+    assert q["status"] == "conflict" and "CHARGE_UNCLASSIFIED" in _codes(q), q["conflicts"]
+
+
+# ------------------------------------------------------------------ replies quoting our own RFQ (production 06/07-Dec-2026)
+def _rfq_mail(pe, supplier_email: str) -> dict:
+    """Our outbound RFQ message to this supplier (simulator outbox)."""
+    msgs = pe.get("/api/v1/mail/messages").json()["items"]
+    return next(m for m in msgs if m["direction"] == "out" and supplier_email in (m.get("to_addrs") or [])
+                and m["subject"].startswith("RFQ"))
+
+
+def _quoted_reply(rfq_body: str, width: int = 60) -> list[str]:
+    """Gmail-style quote of our RFQ: '> ' prefix and re-wrapped at another width than the original."""
+    import textwrap
+    out = ["", "On Sun, Dec 6, 2026 at 11:31 PM Purchase Team <purchase@company.example>", "wrote:", ""]
+    for para in rfq_body.splitlines():
+        out += ["> " + w for w in (textwrap.wrap(para, width) or [""])]
+    return out
+
+
+def _reply(pe, rfq_id: str, supplier_email: str, own_lines: list[str], extra_after_quote: list[str] = ()) -> dict:
+    """A real reply on the RFQ thread (In-Reply-To = our RFQ message), quoting the RFQ below the supplier's text."""
+    rfq_mail = pe.get(f"/api/v1/mail/messages/{_rfq_mail(pe, supplier_email)['id']}").json()
+    assert re.search(r"freight|other charges", rfq_mail["body_text"], re.I), "the RFQ asks for charges"
+    body = _body(rfq_id, own_lines) + "\n" + "\n".join(_quoted_reply(rfq_mail["body_text"]) + list(extra_after_quote))
+    send_mail(pe, "purchase", supplier_email, f"Re: {rfq_mail['subject']}", body,
+              in_reply_to=rfq_mail["provider_message_id"])
+    items = [q for q in pe.get("/api/v1/procurement/supplier-quotations").json()["items"] if q["rfq_id"] == rfq_id]
+    return next(q for q in items if q["supplier_id"] == "SUP-011" and q["status"] != "superseded")
+
+
+def test_reply_quoting_our_rfq_is_not_blocked_by_our_own_words(login):
+    pe, pm, rfq = _open_rfq(login)
+    q = _reply(pe, rfq["id"], NILGIRI, BASE)
+    assert q["status"] == "accepted_for_comparison" and not _codes(q), q["conflicts"]
+
+
+def test_supplier_inline_charge_in_a_quoting_reply_still_blocks(login):
+    pe, pm, rfq = _open_rfq(login)
+    # an answer typed under the quoted RFQ (inline reply) is the supplier's own text and is still assessed
+    q = _reply(pe, rfq["id"], NILGIRI, BASE, ["Loading charges: 400", "> Regards"])
     assert q["status"] == "conflict" and "CHARGE_UNCLASSIFIED" in _codes(q), q["conflicts"]
 
 

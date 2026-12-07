@@ -2,6 +2,25 @@
 
 Only results that were actually executed are recorded here.
 
+## SQ-0: replies quoting our own RFQ no longer blocked (deployed 07-Dec-2026 10:20 IST, revision agents-00019-j6f, images 20261207-101910)
+Production defect: every supplier reply to an RFQ was set to `conflict` with CHARGE_UNCLASSIFIED on the RFQ's own quoted
+line ("> Please state unit price, freight, taxes, other charges, delivery lead"), SQ-2026-0002…0007. Fix in
+`quote_guard._assess_sq`: lines that repeat text of a message we sent in the same thread (whitespace-normalised, so
+re-wrapped quotes match; unprefixed lines only when at least 25 characters) are not assessed. Every line the supplier
+wrote, inline answers under the quote included, is still assessed. Existing guard reasons stay sticky (no change).
+```
+ruff check app tests → All checks passed
+tests/test_sq0_guard.py (MASTER_DATA_STANDALONE=false) → 28 passed; new test_reply_quoting_our_rfq_is_not_blocked_by_our_own_words
+  fails without the fix, passes with it; new test_supplier_inline_charge_in_a_quoting_reply_still_blocks passes
+production reply MSG-2026-000024 (read-only copy) through assess: before [CHARGE_UNCLASSIFIED on the quoted line], after []
+full suite --ignore=tests/gateway (MASTER_DATA_STANDALONE=false) → 546 passed, 25 skipped, 2 failed (16 min 45 s)
+  failed: test_admin_exports_imports_and_maintains_all_twelve_master_data_types,
+  test_workflows_run_on_application_maintained_master_data_only: stock import "as_of (counted at) cannot be in the future"
+  (time-of-day dependent; one of the two also fails on the unchanged code). Not related to this change.
+```
+Test environment note: the local `.env` has `MASTER_DATA_STANDALONE=true` since 06-Dec-2026 18:55; with it, pytest ignores
+the simulated fixture masters and every scenario test fails at item matching. Run pytest with `MASTER_DATA_STANDALONE=false`.
+
 ## Demo sign-in (PROPOSED) and the public demo deployment: 06-Dec-2026
 `DEMO_LOGIN_EMAIL` (development/test/demo only): `GET /api/v1/auth/demo`, `POST /api/v1/auth/demo-login`, the same
 session flow as `/login` (`_open_session`). The console fills the email field and signs in automatically, pausing after Sign out. Sign-in page:

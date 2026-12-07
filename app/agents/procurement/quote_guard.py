@@ -32,6 +32,7 @@ import re
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 GUARD = "SQ0/2"
@@ -133,6 +134,42 @@ def source_lines(source_type: str, content: str, body: str | None = None) -> lis
     if body and source_type != "email":
         out += [("body", ln.strip()) for ln in body.splitlines() if ln.strip()]
     return out
+
+
+_QUOTE_PREFIX_RE = re.compile(r"^\s*(?:>\s*)+")
+_OUR_LINE_MIN = 25  # an unprefixed line is taken as ours only when this long: a short supplier line never matches by chance
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip().lower()
+
+
+def our_text(db: Session, sq) -> str:
+    """Normalised text of the messages WE sent in the quotation's thread (RFQ, reminders), for drop_our_lines."""
+    from app.models.platform import MailMessage
+
+    msg = db.get(MailMessage, sq.source_message_id) if sq.source_message_id else None
+    if msg is None or not msg.thread_id:
+        return ""
+    sent = db.execute(select(MailMessage.body_text).where(MailMessage.thread_id == msg.thread_id,
+                                                          MailMessage.direction == "out")).scalars()
+    return " \n ".join(_norm(b) for b in sent if b)
+
+
+def drop_our_lines(text: str, ours: str) -> str:
+    """The supplier e-mail without the lines that repeat our own sent text. A reply quotes the RFQ, and its request
+    "Please state unit price, freight, taxes, other charges" is ours, not a supplier charge (production 06/07-Dec-2026:
+    every RFQ reply was blocked with CHARGE_UNCLASSIFIED on that quoted line). Fail-safe: only text that occurs
+    verbatim (whitespace-normalised, so re-wrapped quotes match) in a message we sent is dropped; every line the supplier
+    wrote, inline answers under the quote included, is still assessed."""
+    out = []
+    for ln in text.splitlines():
+        quoted = bool(_QUOTE_PREFIX_RE.match(ln)) and ln.strip().startswith(">")
+        core = _norm(_QUOTE_PREFIX_RE.sub("", ln))
+        if core and core in ours and (quoted or len(core) >= _OUR_LINE_MIN):
+            continue
+        out.append(ln)
+    return "\n".join(out)
 
 
 def source_of(db: Session, sq) -> tuple[str, str, str | None]:
@@ -356,6 +393,11 @@ def _assess_sq(db: Session, sq, source: tuple[str, str, str | None] | None = Non
     rfq = db.get(Rfq, sq.rfq_id) if sq.rfq_id else None
     item = db.get(Item, rfq.item_id) if rfq and rfq.item_id else None
     stype, content, body = source or source_of(db, sq)
+    ours = our_text(db, sq)
+    if ours:  # a reply quotes our RFQ ("Please state unit price, freight, ..."): our words raise no supplier reasons
+        body = drop_our_lines(body, ours) if body else body
+        if stype == "email":
+            content = drop_our_lines(content, ours)
     return assess(source_type=stype, content=content, body=body, qty=sq.qty, uom=sq.uom, freight=sq.freight,
                   other_charges=sq.other_charges, rfq_qty=rfq.qty if rfq else None, rfq_uom=rfq.uom if rfq else None,
                   item_text=" ".join(x for x in [item.id if item else None, item.description if item else None] if x),
